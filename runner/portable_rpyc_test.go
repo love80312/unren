@@ -95,6 +95,15 @@ func TestNewRunnerCanUsePortableDecoderWithoutGamePython(t *testing.T) {
 	if r.PythonExe != "" {
 		t.Fatalf("expected no game Python runtime, got %q", r.PythonExe)
 	}
+	if r.IsPython3 {
+		t.Fatal("portable rpycdec must not be reported as the game's Python 3 runtime")
+	}
+	if r.HasGamePython() {
+		t.Fatal("HasGamePython must be false when only the portable decoder is available")
+	}
+	if !r.HasPortableRPYCDecoder() {
+		t.Fatal("HasPortableRPYCDecoder should report the configured sidecar")
+	}
 }
 
 func TestFindPythonPrefersPython2ForRenPy7(t *testing.T) {
@@ -395,5 +404,75 @@ exit 0`)
 	content, err := os.ReadFile(filepath.Join(gameDir, "race.rpy"))
 	if err != nil || string(content) != "concurrent user output" {
 		t.Fatalf("concurrent output was overwritten: content=%q err=%v", content, err)
+	}
+}
+
+func TestPortableDecoderMapsRPYMCToRPYM(t *testing.T) {
+	engine := writePortableTestEngine(t, `input="$3"
+outdir="$5"
+name=$(basename "${input%.*}")
+printf 'init -1 python:\n    pass\n' > "$outdir/$name.rpy"
+exit 0`)
+	t.Setenv("UNREN_RPYCDEC", engine)
+	root := t.TempDir()
+	gameDir := filepath.Join(root, "game")
+	if err := os.MkdirAll(gameDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(gameDir, "module.rpymc")
+	if err := os.WriteFile(source, []byte("compiled module"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Runner{GameInfo: &detector.GameInfo{RootDir: root, GameDir: gameDir}}
+	success, skipped, failed, succeeded, err := r.DecompileAllRPYCWithFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if success != 1 || skipped != 0 || failed != 0 || len(succeeded) != 1 || succeeded[0] != source {
+		t.Fatalf("unexpected result: success=%d skipped=%d failed=%d succeeded=%#v", success, skipped, failed, succeeded)
+	}
+	output, err := os.ReadFile(filepath.Join(gameDir, "module.rpym"))
+	if err != nil {
+		t.Fatalf("expected .rpym output: %v", err)
+	}
+	if len(output) == 0 {
+		t.Fatal(".rpym output should not be empty")
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "module.rpy")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected .rpy output for .rpymc input: %v", err)
+	}
+}
+
+func TestPortableDecoderRejectsEmptyOutput(t *testing.T) {
+	engine := writePortableTestEngine(t, `input="$3"
+outdir="$5"
+name=$(basename "${input%.rpyc}")
+: > "$outdir/$name.rpy"
+exit 0`)
+	t.Setenv("UNREN_RPYCDEC", engine)
+	root := t.TempDir()
+	gameDir := filepath.Join(root, "game")
+	if err := os.MkdirAll(gameDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(gameDir, "empty.rpyc")
+	if err := os.WriteFile(source, []byte("compiled"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &Runner{GameInfo: &detector.GameInfo{RootDir: root, GameDir: gameDir}}
+	success, skipped, failed, succeeded, err := r.DecompileAllRPYCWithFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if success != 0 || skipped != 0 || failed != 1 || len(succeeded) != 0 {
+		t.Fatalf("empty decoder result must fail: success=%d skipped=%d failed=%d succeeded=%#v", success, skipped, failed, succeeded)
+	}
+	if _, err := os.Lstat(filepath.Join(gameDir, "empty.rpy")); !os.IsNotExist(err) {
+		t.Fatalf("empty output must not be installed: %v", err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("original RPYC must be preserved: %v", err)
 	}
 }

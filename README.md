@@ -9,16 +9,16 @@ This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine 
 ## Features
 
 - **RPA Extraction**: Extract Ren'Py archives in RPA-2.0, RPA-3.0, and RPA-3.2 formats.
-- **RPYC Decompilation**: Try the standalone `rpycdec` backend first; use bundled `unrpyc` as a per-file compatibility fallback when a suitable game Python runtime is available.
+- **RPYC/RPYMC Decompilation**: Batch-detect `.rpyc` scripts and `.rpymc` compiled modules, try the standalone `rpycdec` backend first; use bundled `unrpyc` as a per-file compatibility fallback when a suitable game Python runtime is available.
 - **Portable Windows x64 RPYC Engine**: The Actions artifact includes `rpycdec-windows-x64.exe`, which carries its own Python runtime and does not require a system Python installation or the game's Python runtime.
 - **Python 2 / Python 3 Fallback**: Retains unrpyc v1.3.2 for Python 2.7 and unrpyc v2.0.2 for Python 3.9 or later. Ren'Py 7 uses Python 2; Ren'Py 8 uses Python 3.
-- **Format-Aware Decoding**: The RPYC backend detects legacy RPYC and RPC2 containers, tries Slot 1 before Slot 2, and reconstructs the serialized Ren'Py AST.
+- **Format-Aware Decoding**: The compiled-script backend detects legacy RPYC and RPC2 containers, tries Slot 1 before Slot 2, and reconstructs the serialized Ren'Py AST.
 - **Game Detection**: Detect Ren'Py game directories and inspect generated version metadata before selecting a fallback Python runtime.
 - **Developer Console/Menu**: Enable the developer console (SHIFT+O) and developer menu (SHIFT+D).
 - **Quick Save/Load**: Enable F5/F9 quick save and load hotkeys.
 - **Skip Unseen Content**: Force-enable skipping of unseen text.
 - **Extended Rollback**: Enable rollback using the mouse wheel.
-- **Controlled Source Cleanup**: Remove eligible RPA and RPYC source files only after their respective processing steps succeed.
+- **Controlled Source Cleanup**: Remove eligible RPA, RPYC, and RPYMC source files only after their respective processing steps succeed.
 - **Output Protection**: Existing `.rpy` files are not overwritten; failed staged outputs are discarded and original `.rpyc` files are retained.
 
 ## Build and download
@@ -72,7 +72,7 @@ The personal workflow runs on pushes to `gofix_2` and through manual dispatch.
 
 The Windows x64 workflow builds the standalone decoder with a pinned `rpycdec` revision and PyInstaller version. Other platforms currently retain the game-Python/unrpyc fallback and do not yet have a matching standalone RPYC executable.
 
-The Windows workflow also tests the 17 RPYC files under `未能解/`. It writes per-file results to `rpycdec-sample-test.txt`. The report and binaries are uploaded before the final validation job; the overall Actions run is marked failed if any of the 17 samples fails. A successful Go build or command-line help test alone does not prove sample compatibility.
+The Windows workflow also tests the 17 RPYC files under `未能解/`. It writes per-file results to `rpycdec-sample-test.txt`. A separate native Windows job runs the Go test suite with the downloaded sidecar and exercises the real `script.rpyc` sample through the Go runner. The overall Actions run fails if sample validation or the Windows integration job fails.
 
 Actions artifacts are retained for 30 days. This workflow does not create GitHub Releases, tags, or release assets. Successful cross-compilation does not replace runtime testing on each target operating system.
 
@@ -95,7 +95,7 @@ The program detects the game in the current directory by default. You can also s
 The interactive menu provides the following operations:
 
 1. Extract RPA archives.
-2. Decompile RPYC scripts.
+2. Decompile RPYC scripts and RPYMC compiled modules.
 3. Enable the developer console and menu.
 4. Enable quick save/load.
 5. Enable skipping unseen content.
@@ -111,7 +111,7 @@ Source cleanup is disabled in interactive mode for safety.
 # Extract RPA archives.
 ./unren-go -e /path/to/game
 
-# Decompile RPYC scripts.
+# Decompile RPYC and RPYMC files.
 ./unren-go -d /path/to/game
 
 # Extract RPA archives and decompile RPYC scripts.
@@ -132,9 +132,9 @@ Source cleanup is disabled in interactive mode for safety.
 | Flag | Short | Description |
 |---|---|---|
 | `--extract` | `-e` | Extract RPA archives. |
-| `--decompile` | `-d` | Decompile RPYC files. |
+| `--decompile` | `-d` | Decompile `.rpyc` and `.rpymc` files. |
 | `--all` | `-a` | Extract RPA archives, decompile RPYC scripts, and apply all patches. |
-| `--clean` | `-c` | Remove eligible source archives/scripts after successful processing. |
+| `--clean` | `-c` | Remove eligible `.rpa`, `.rpyc`, and `.rpymc` sources after successful processing. |
 | `--console` | | Enable the developer console and menu. |
 | `--quicksave` | | Enable quick save/load. |
 | `--skip` | | Force-enable skipping unseen content. |
@@ -142,7 +142,7 @@ Source cleanup is disabled in interactive mode for safety.
 | `--help` | `-h` | Show help and usage. |
 | `--version` | `-v` | Show version information. |
 
-`--clean` must be used together with `--extract`, `--decompile`, or `--all`. It does not start an extraction or decompilation operation by itself.
+`--clean` must be used together with `--extract`, `--decompile`, or `--all`. It does not start an extraction or decompilation operation by itself; invalid combinations are rejected before game detection.
 
 Automation mode returns a nonzero exit code when an operation fails, allowing scripts and CI to detect failures.
 
@@ -163,7 +163,7 @@ The primary extractor is the modified `rpatool.py` implementation. If it fails, 
 
 ## RPYC decompilation
 
-The decoder selection is based on the RPYC container and serialized data, not solely on the game's displayed Ren'Py version.
+Batch discovery includes `.rpyc` and `.rpymc`; outputs are written as `.rpy` and `.rpym` respectively. The decoder selection is based on the compiled container and serialized data, not solely on the game's displayed Ren'Py version.
 
 ### Backend order
 
@@ -178,9 +178,9 @@ The Actions workflow currently packages the standalone RPYC engine for Windows x
 
 ### Output and source safety
 
-Both RPYC engines write into private sibling staging directories. The unrpyc fallback also reads a temporary copy of the original RPYC. A completed regular output is installed with exclusive file creation, so an existing or concurrently created `.rpy` file is not overwritten. Failed temporary output is discarded. Original `.rpyc` files are retained unless the user explicitly enables `--clean` and the full processing operation succeeds.
+Both RPYC engines write into private sibling staging directories. The unrpyc fallback also reads a temporary copy of the original compiled file. A completed non-empty regular output is installed with exclusive file creation, so an existing or concurrently created `.rpy`／`.rpym` file is not overwritten. Failed or empty temporary output is discarded. Original `.rpyc`／`.rpymc` files are retained unless the user explicitly enables `--clean` and the applicable processing operation succeeds.
 
-Existing `.rpy` files are skipped. The special `un.rpyc` file is also skipped.
+Existing `.rpy` and `.rpym` files are skipped. The special `un.rpyc` file is also skipped.
 
 ### Decompilation success verification
 
@@ -188,7 +188,7 @@ A process exit code alone is not sufficient. UnRen-Go requires the selected back
 
 ## Source cleanup behavior
 
-The `--clean` option applies different rules to RPA and RPYC source files.
+The `--clean` option applies different rules to RPA, RPYC, and RPYMC source files.
 
 ### RPA cleanup
 
@@ -196,11 +196,11 @@ RPA archives are removed only when all RPA extraction operations complete withou
 
 ### RPYC cleanup
 
-- Only RPYC files successfully decompiled during the current run are eligible for removal.
-- Existing `.rpy` outputs are skipped and their RPYC sources are preserved.
-- Failed or unprocessed RPYC files are preserved.
+- Only `.rpyc` and `.rpymc` files successfully decompiled during the current run are eligible for removal.
+- Existing `.rpy`／`.rpym` outputs are skipped and their compiled sources are preserved.
+- Failed or unprocessed RPYC／RPYMC files are preserved.
 - The special `un.rpyc` file is never added to the cleanup list.
-- If any RPYC decompilation fails, or directory traversal reports an error, RPYC cleanup is skipped for that run.
+- If any RPYC／RPYMC decompilation fails, or directory traversal reports an error, compiled-script cleanup is skipped for that run.
 
 If an eligible RPYC source cannot be deleted because of a filesystem error, the operation reports a failure.
 
@@ -214,10 +214,11 @@ The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It
 
 1. A Windows x64 standalone `rpycdec` build and CLI smoke tests.
 2. Per-file decompilation attempts against the exact pinned set of 17 Ren'Py 7.8.2 RPYC samples.
-3. Go tests and Python regression tests.
-4. Cross-platform Go builds for nine targets.
-5. Artifact upload, including the portable decoder, main Go binaries, license notices, and sample report.
-6. A final validation job that fails the workflow if any of the 17 samples did not produce a non-empty output.
+3. Native Windows Go tests, including an integration test that invokes the real portable decoder through the Go runner.
+4. Go tests and Python regression tests on Linux.
+5. Cross-platform Go builds for nine targets.
+6. Artifact upload, including the portable decoder, main Go binaries, license notices, and sample report.
+7. A final validation job that fails the workflow if any sample fails or the Windows integration job does not pass.
 
 The sample report records the result for each file. See [docs/RPYC_ENGINE.md](docs/RPYC_ENGINE.md) for backend details and test behavior.
 

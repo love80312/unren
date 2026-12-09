@@ -18,7 +18,9 @@ Ren'Py AST reconstruction are delegated to specialized engines.
 
 The decoder choice is not based solely on the game's Ren'Py major version. The
 RPYC backend parses the actual container and serialized AST. Game version is
-used only to choose the legacy Python fallback.
+used only to choose the legacy Python fallback. Batch discovery includes both
+`.rpyc` script files and `.rpymc` compiled modules; they are installed as `.rpy`
+and `.rpym` source files respectively.
 
 ## Portable Windows x64 package
 
@@ -45,11 +47,11 @@ portable engines are built and tested.
 ## Output safety
 
 Both engines write output into private sibling staging directories. The
-unrpyc fallback also reads a temporary copy of the RPYC. UnRen-Go checks the
-engine result and installs the completed source with exclusive file creation
-(`O_EXCL`). Existing `.rpy` files are
-skipped and cannot be replaced by a decoder race. Original `.rpyc` files are
-retained. Failed temporary directories are removed.
+unrpyc fallback also reads a temporary copy of the compiled input. UnRen-Go
+requires a non-empty regular source output and installs it with exclusive file
+creation (`O_EXCL`). Existing `.rpy` and `.rpym` files are skipped and cannot be
+replaced by a decoder race. Original `.rpyc` and `.rpymc` files are retained.
+Failed temporary directories are removed.
 
 ## Actual sample validation
 
@@ -63,7 +65,10 @@ successful compatibility check. A successful Go build or CLI help smoke test
 does not by itself mean the sample corpus passed.
 
 The source sample files are not included in this overlay ZIP; they remain in
-the repository and are consumed by the Windows workflow.
+the repository and are consumed by the Windows workflow. A separate native
+Windows job also runs the actual Go runner against `script.rpyc` with the
+downloaded portable executable, covering backend discovery, process invocation,
+staging, validation, and final output installation.
 
 ## Third-party license
 

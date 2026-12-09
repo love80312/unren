@@ -20,7 +20,7 @@ func TestDecompileAllRPYCWithFilesReturnsOnlyNewSuccessfulOutputs(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{"success.rpyc", "skip.rpyc", "fail.rpyc", "no-output.rpyc", "partial.rpyc", "un.rpyc"} {
+	for _, name := range []string{"success.rpyc", "skip.rpyc", "fail.rpyc", "no-output.rpyc", "empty-output.rpyc", "partial.rpyc", "un.rpyc"} {
 		if err := os.WriteFile(filepath.Join(gameDir, name), []byte("compiled"), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -32,7 +32,7 @@ func TestDecompileAllRPYCWithFilesReturnsOnlyNewSuccessfulOutputs(t *testing.T) 
 	pythonScript := filepath.Join(gameRoot, "fake-python.sh")
 	script := "#!/bin/sh\n" +
 		"for arg in \"$@\"; do target=\"$arg\"; done\n" +
-		"case \"$(basename \"$target\")\" in fail.rpyc) printf 'partial output' > \"${target%.*}.rpy\"; exit 9 ;; no-output.rpyc) exit 0 ;; esac\n" +
+		"case \"$(basename \"$target\")\" in fail.rpyc) printf 'partial output' > \"${target%.*}.rpy\"; exit 9 ;; no-output.rpyc) exit 0 ;; empty-output.rpyc) : > \"${target%.*}.rpy\"; printf '> 1 file were successfully decompiled.\\n'; exit 0 ;; esac\n" +
 		"out=\"${target%.*}.rpy\"\n" +
 		"if [ \"$(basename \"$target\")\" = partial.rpyc ]; then printf 'partial output' > \"$out\"; exit 0; fi\n" +
 		"printf 'decompiled' > \"$out\"\n" +
@@ -52,7 +52,7 @@ func TestDecompileAllRPYCWithFilesReturnsOnlyNewSuccessfulOutputs(t *testing.T) 
 	if err != nil {
 		t.Fatalf("DecompileAllRPYCWithFiles returned an unexpected error: %v", err)
 	}
-	if success != 1 || skipped != 1 || failed != 3 {
+	if success != 1 || skipped != 1 || failed != 4 {
 		t.Fatalf("unexpected counts: success=%d skipped=%d failed=%d", success, skipped, failed)
 	}
 	if len(succeededFiles) != 1 || succeededFiles[0] != filepath.Join(gameDir, "success.rpyc") {
@@ -74,7 +74,10 @@ func TestDecompileAllRPYCWithFilesReturnsOnlyNewSuccessfulOutputs(t *testing.T) 
 	if _, err := os.Lstat(filepath.Join(gameDir, "fail.rpy")); !os.IsNotExist(err) {
 		t.Fatalf("partial output from a non-zero-exit decompilation must be removed, got error: %v", err)
 	}
-	for _, name := range []string{"skip.rpyc", "fail.rpyc", "no-output.rpyc", "partial.rpyc", "un.rpyc"} {
+	if _, err := os.Lstat(filepath.Join(gameDir, "empty-output.rpy")); !os.IsNotExist(err) {
+		t.Fatalf("empty output from a zero-exit decompiler must not be installed, got error: %v", err)
+	}
+	for _, name := range []string{"skip.rpyc", "fail.rpyc", "no-output.rpyc", "empty-output.rpyc", "partial.rpyc", "un.rpyc"} {
 		if _, err := os.Stat(filepath.Join(gameDir, name)); err != nil {
 			t.Fatalf("source %s must remain untouched: %v", name, err)
 		}
@@ -292,5 +295,20 @@ func TestExtractRPARejectsCallerSuppliedTempDir(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("caller-owned directory contents were changed: %v", err)
+	}
+}
+
+func TestInstallStagedRPYRejectsEmptyOutput(t *testing.T) {
+	root := t.TempDir()
+	staged := filepath.Join(root, "staged.rpy")
+	final := filepath.Join(root, "final.rpy")
+	if err := os.WriteFile(staged, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installStagedRPY(staged, final); err == nil {
+		t.Fatal("empty staged output must not be installed")
+	}
+	if _, err := os.Lstat(final); !os.IsNotExist(err) {
+		t.Fatalf("empty output must not create final file: %v", err)
 	}
 }

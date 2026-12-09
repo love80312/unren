@@ -52,7 +52,6 @@ func TestDetectRenPyVersionUsesGeneratedVersionBeforeRuntimeFolders(t *testing.T
 	}
 }
 
-
 func TestDetectRenPyVersionParsesTupleVersionMetadata(t *testing.T) {
 	root := t.TempDir()
 	versionPath := filepath.Join(root, "renpy", "vc_version.py")
@@ -128,5 +127,43 @@ func TestDetectGameAcceptsExistingGameDirectory(t *testing.T) {
 	}
 	if info.GameDir != gameDir {
 		t.Fatalf("unexpected game directory: got %q, want %q", info.GameDir, gameDir)
+	}
+}
+
+func TestDetectGameFindsRPYCAndRPYMCFiles(t *testing.T) {
+	root := t.TempDir()
+	gameDir := filepath.Join(root, "game")
+	if err := os.MkdirAll(filepath.Join(gameDir, "nested"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"script.rpyc",
+		"nested/module.rpymc",
+		"ignore.txt",
+	} {
+		if err := os.WriteFile(filepath.Join(gameDir, name), []byte("fixture"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	info, err := DetectGame(root)
+	if err != nil {
+		t.Fatalf("DetectGame returned an unexpected error: %v", err)
+	}
+	if len(info.RPYCFiles) != 1 || filepath.Base(info.RPYCFiles[0]) != "script.rpyc" {
+		t.Fatalf("unexpected RPYC files: %#v", info.RPYCFiles)
+	}
+	if len(info.RPYMCFiles) != 1 || filepath.Base(info.RPYMCFiles[0]) != "module.rpymc" {
+		t.Fatalf("unexpected RPYMC files: %#v", info.RPYMCFiles)
+	}
+	if !info.HasRPYCFiles() || !info.HasRPYMCFiles() {
+		t.Fatal("compiled script presence helpers should include their respective formats")
+	}
+}
+
+func TestScanGameFilesReturnsTraversalErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if _, _, _, err := scanGameFiles(missing); err == nil {
+		t.Fatal("scanGameFiles must report a traversal error instead of returning partial empty lists")
 	}
 }

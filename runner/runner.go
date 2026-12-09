@@ -43,10 +43,9 @@ func NewRunner(gameInfo *detector.GameInfo) (*Runner, error) {
 		if findPortableRPYCDecoder() == "" {
 			return nil, err
 		}
-		// The standalone rpycdec engine is self-contained. Mark the fallback
-		// as Python 3 only for display; no Python process is started unless a
-		// game runtime was actually found.
-		r.IsPython3 = true
+		// The standalone rpycdec engine is self-contained. Do not represent it
+		// as a game Python runtime: RPA extraction and unrpyc fallback still
+		// require the actual interpreter bundled with the game.
 		return r, nil
 	}
 	r.PythonExe = pythonExe
@@ -61,6 +60,18 @@ func NewRunner(gameInfo *detector.GameInfo) (*Runner, error) {
 		}
 	}
 	return r, nil
+}
+
+// HasGamePython reports whether a compatible game-bundled Python interpreter
+// was found. It is required for RPA extraction and the unrpyc fallback.
+func (r *Runner) HasGamePython() bool {
+	return r != nil && r.PythonExe != ""
+}
+
+// HasPortableRPYCDecoder reports whether the standalone RPYC backend is
+// available to this process.
+func (r *Runner) HasPortableRPYCDecoder() bool {
+	return r != nil && findPortableRPYCDecoder() != ""
 }
 
 // findPython locates the game's bundled Python interpreter. Ren'Py 7 is
@@ -501,6 +512,9 @@ func installStagedRPY(stagedPath, finalPath string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("暫存反編譯輸出不是一般檔案：%s", stagedPath)
 	}
+	if info.Size() <= 0 {
+		return fmt.Errorf("暫存反編譯輸出是空檔：%s", stagedPath)
+	}
 	source, err := os.Open(stagedPath)
 	if err != nil {
 		return fmt.Errorf("無法讀取暫存反編譯輸出：%w", err)
@@ -732,10 +746,14 @@ func (r *Runner) DecompileAllRPYC() (int, int, int, error) {
 	return success, skipped, failed, err
 }
 
-// DecompileAllRPYCWithFiles uses portable rpycdec first when available. Each
-// file falls back independently to unrpyc; successful outputs are only counted
-// when the engine exits successfully and creates a regular .rpy file.
+// DecompileAllRPYCWithFiles handles both .rpyc and .rpymc inputs. It uses
+// portable rpycdec first when available, then falls back per file to unrpyc.
+// Outputs are counted only after a non-empty regular .rpy or .rpym file is
+// installed successfully.
 func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
+	if r == nil || r.GameInfo == nil || r.GameInfo.GameDir == "" {
+		return 0, 0, 0, nil, fmt.Errorf("尚未設定遊戲目錄")
+	}
 	portableDecoder := findPortableRPYCDecoder()
 	unrpycReady := false
 	unrpycPath := ""
@@ -749,6 +767,7 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		unrpycReady = true
 		unrpycPath = filepath.Join(r.TempDir, "unrpyc.py")
 	}
+
 	gameDir := r.GameInfo.GameDir
 	success, skipped, failed := 0, 0, 0
 	var succeededFiles []string
@@ -761,12 +780,16 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		if info == nil {
 			return fmt.Errorf("無法取得路徑資訊：%s", path)
 		}
-		if info.IsDir() || !strings.HasSuffix(strings.ToLower(path), ".rpyc") {
+		if info.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".rpyc" && ext != ".rpymc" {
 			return nil
 		}
 		baseName := filepath.Base(path)
 		nameWithoutExt := strings.TrimSuffix(baseName, filepath.Ext(baseName))
-		if strings.ToLower(nameWithoutExt) == "un" {
+		if ext == ".rpyc" && strings.EqualFold(nameWithoutExt, "un") {
 			return nil
 		}
 		currentDir := filepath.Dir(path)
@@ -779,13 +802,17 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 			fmt.Printf("  目前目錄：'%s'\n", relDir)
 		}
 
-		rpyPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".rpy"
-		if _, statErr := os.Lstat(rpyPath); statErr == nil {
-			fmt.Printf("    \"%s.rpy\" 已存在，略過\n", nameWithoutExt)
+		outputExt := ".rpy"
+		if ext == ".rpymc" {
+			outputExt = ".rpym"
+		}
+		outputPath := strings.TrimSuffix(path, filepath.Ext(path)) + outputExt
+		if _, statErr := os.Lstat(outputPath); statErr == nil {
+			fmt.Printf("    \"%s%s\" 已存在，略過\n", nameWithoutExt, outputExt)
 			skipped++
 			return nil
 		} else if !os.IsNotExist(statErr) {
-			return fmt.Errorf("無法檢查輸出檔案 %s：%w", rpyPath, statErr)
+			return fmt.Errorf("無法檢查輸出檔案 %s：%w", outputPath, statErr)
 		}
 		fmt.Printf("    + 正在反編譯 \"%s\" - %d bytes\n", baseName, info.Size())
 
@@ -809,7 +836,7 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		}
 
 		if r.PythonExe == "" {
-			fmt.Printf("    - 沒有可用的第二解碼引擎，保留原始 RPYC：%s\n", baseName)
+			fmt.Printf("    - 沒有可用的第二解碼引擎，保留原始檔案：%s\n", baseName)
 			failed++
 			return nil
 		}
@@ -829,23 +856,22 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		} else {
 			output = fallbackOutput
 		}
-		successMarker := cmdErr == nil
-		outInfo, statErr := os.Lstat(rpyPath)
-		validOutput := statErr == nil && outInfo.Mode().IsRegular()
-		if cmdErr == nil && successMarker && validOutput {
-			success++
-			succeededFiles = append(succeededFiles, path)
-			return nil
+		if cmdErr == nil {
+			outInfo, statErr := os.Lstat(outputPath)
+			if statErr == nil && outInfo.Mode().IsRegular() && outInfo.Size() > 0 {
+				success++
+				succeededFiles = append(succeededFiles, path)
+				return nil
+			}
+			if statErr != nil {
+				cmdErr = fmt.Errorf("無法確認反編譯輸出 %s：%w", filepath.Base(outputPath), statErr)
+			} else if !outInfo.Mode().IsRegular() {
+				cmdErr = fmt.Errorf("反編譯輸出不是一般檔案：%s", filepath.Base(outputPath))
+			} else {
+				cmdErr = fmt.Errorf("反編譯輸出是空檔：%s", filepath.Base(outputPath))
+			}
 		}
-		if cmdErr != nil {
-			fmt.Printf("    - 反編譯 \"%s\" 失敗。錯誤：%v\n", baseName, cmdErr)
-		} else if !successMarker {
-			fmt.Printf("    - 反編譯器未確認成功完成 %s，保留原始 RPYC 檔案。\n", baseName)
-		} else if statErr != nil {
-			fmt.Printf("    - 無法確認反編譯輸出 %s.rpy：%v。\n", nameWithoutExt, statErr)
-		} else {
-			fmt.Printf("    - 反編譯輸出 %s.rpy 不是一般檔案，保留該路徑。\n", nameWithoutExt)
-		}
+		fmt.Printf("    - 反編譯 \"%s\" 失敗：%v\n", baseName, cmdErr)
 		if len(output) > 0 {
 			fmt.Printf("    子程序輸出：\n%s\n", localizeToolOutput(output))
 		}

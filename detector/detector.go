@@ -18,6 +18,7 @@ type GameInfo struct {
 	RenPyVersion int
 	RPAFiles     []string
 	RPYCFiles    []string
+	RPYMCFiles   []string
 	HasLib       bool
 	LibDir       string
 	HasRenPy     bool
@@ -69,9 +70,40 @@ func DetectGame(dir string) (*GameInfo, error) {
 
 	info.HasRenPy = utils.DirExists(filepath.Join(info.RootDir, "renpy"))
 	info.RenPyVersion = detectRenPyVersion(info)
-	info.RPAFiles, _ = utils.FindFilesWithExtension(info.GameDir, ".rpa")
-	info.RPYCFiles, _ = utils.FindFilesWithExtension(info.GameDir, ".rpyc")
+
+	info.RPAFiles, info.RPYCFiles, info.RPYMCFiles, err = scanGameFiles(info.GameDir)
+	if err != nil {
+		return nil, fmt.Errorf("掃描遊戲檔案失敗（%s）：%w", info.GameDir, err)
+	}
 	return info, nil
+}
+
+// scanGameFiles classifies supported files during one walk. A single traversal
+// avoids repeated recursive scans and ensures the three lists describe the
+// same directory snapshot. Walk errors are returned instead of accepting a
+// partial inventory as a successful game detection.
+func scanGameFiles(gameDir string) (rpaFiles, rpycFiles, rpymcFiles []string, err error) {
+	err = filepath.Walk(gameDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info == nil {
+			return fmt.Errorf("無法取得路徑資訊：%s", path)
+		}
+		if info.IsDir() {
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".rpa":
+			rpaFiles = append(rpaFiles, path)
+		case ".rpyc":
+			rpycFiles = append(rpycFiles, path)
+		case ".rpymc":
+			rpymcFiles = append(rpymcFiles, path)
+		}
+		return nil
+	})
+	return rpaFiles, rpycFiles, rpymcFiles, err
 }
 
 var (
@@ -201,7 +233,11 @@ func (g *GameInfo) HasRPAFiles() bool {
 }
 
 func (g *GameInfo) HasRPYCFiles() bool {
-	return len(g.RPYCFiles) > 0
+	return len(g.RPYCFiles) > 0 || len(g.RPYMCFiles) > 0
+}
+
+func (g *GameInfo) HasRPYMCFiles() bool {
+	return len(g.RPYMCFiles) > 0
 }
 
 type GameNotFoundError struct {
