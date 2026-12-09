@@ -50,7 +50,6 @@ The current build script generates these Go binaries:
 | Operating System | Architecture | Output |
 |---|---|---|
 | Windows | x64 | `unren-go-windows-x64.exe` |
-| Windows | x86 | `unren-go-windows-x86.exe` |
 | Windows | ARM64 | `unren-go-windows-arm64.exe` |
 | Linux | x64 | `unren-go-linux-x64` |
 | Linux | x86 | `unren-go-linux-x86` |
@@ -73,7 +72,7 @@ The personal workflow runs on pushes to `gofix_2` and through manual dispatch.
 
 The Windows x64 workflow builds the standalone decoder with a pinned `rpycdec` revision and PyInstaller version. Other platforms currently retain the game-Python/unrpyc fallback and do not yet have a matching standalone RPYC executable.
 
-The Windows workflow tests the 17 RPYC files under `未能解/`. A separate native Windows job runs the Go test suite with the downloaded sidecar and exercises the real `script.rpyc` sample through the Go runner. The overall Actions run fails if sample validation or the Windows integration job fails.
+The Windows workflow tests the 17 RPYC files under `未能解/` and prints per-file PASS/FAIL results in the decoder job log. The sample files and any sample report are not included in downloadable artifacts. A separate native Windows job runs the Go test suite with the downloaded sidecar and exercises the real `script.rpyc` sample through the Go runner. The overall Actions run fails if sample validation or the Windows integration job fails.
 
 Actions artifacts are retained for 30 days. This workflow does not create GitHub Releases, tags, or release assets. Successful cross-compilation does not replace runtime testing on each target operating system.
 
@@ -114,11 +113,11 @@ Source cleanup is disabled in interactive mode for safety.
 
 Choose option 10 to create `game/unren-language.rpy`. The patch does not rewrite `screens.rpy`, replace the game's `preferences` screen, or edit `game_menu`.
 
-During gameplay, press **F6** to open the independent language menu. It scans `config.gamedir/tl/` and lists its existing direct subdirectories. Choosing **Original Text** switches back to the game's default language; choosing a folder uses its name as the Ren'Py language identifier. The helper also attempts to register scanned folder names with the game's script translator for compatibility with games whose translator language set was not populated as expected.
+During gameplay, a small **Language (F6)** button remains visible near the upper-right corner while Ren'Py overlays are active. Click it or press **F6** to open the independent language menu. The selector scans `config.gamedir/tl/` and lists only existing direct subdirectories that Ren'Py reports through the public `renpy.known_languages()` API. Choosing **原始語言** switches back to the game's source language; choosing a folder uses its name as the Ren'Py language identifier. It does not mutate Ren'Py's internal translator registry.
 
 The selector does not create translations or translate any text. A language folder must already exist under `game/tl/` and contain usable Ren'Py translation files for the language to have an effect. The game must be restarted after adding or changing translation files so Ren'Py can load them.
 
-The menu is installed as an overlay screen and opened with F6. A game that suppresses overlay screens in a particular context may not respond to F6 in that context; the original preferences screen remains untouched.
+The visible button and F6 hotkey are provided by an overlay screen. A game that suppresses overlay screens in a particular context may hide both entry points in that context; the original preferences screen remains untouched.
 
 ### Command-line mode
 
@@ -234,10 +233,10 @@ The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It
 3. Native Windows Go tests, including an integration test that invokes the real portable decoder through the Go runner.
 4. Go tests and Python regression tests on Linux.
 5. Cross-platform Go builds for the configured targets.
-6. Artifact upload, including the portable decoder, main Go binaries, license notices, and the sample report.
+6. Artifact upload, including the portable decoder, main Go binaries, and license notices only.
 7. A final validation job that fails the workflow if any sample fails or the Windows integration job does not pass.
 
-The sample report records the result for each file. See [docs/RPYC_ENGINE.md](docs/RPYC_ENGINE.md) for backend details and test behavior.
+Per-file sample results are printed in the decoder job log; no sample report is placed in the downloadable artifacts. See [docs/RPYC_ENGINE.md](docs/RPYC_ENGINE.md) for backend details and test behavior.
 
 ## Version
 

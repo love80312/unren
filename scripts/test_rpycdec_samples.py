@@ -36,12 +36,6 @@ EXPECTED_SAMPLE_NAMES = (
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", type=Path, help="path to the built rpycdec executable")
-    parser.add_argument(
-        "--report",
-        type=Path,
-        default=ROOT / "dist" / "rpycdec-sample-test.txt",
-        help="write a UTF-8 per-file result report",
-    )
     args = parser.parse_args()
 
     engine = args.engine.resolve()
@@ -64,14 +58,6 @@ def main() -> int:
         print(f"Actual:   {actual_names}", file=sys.stderr)
         return 2
 
-    lines = [
-        "UnRen-Go portable rpycdec sample test",
-        f"Engine: {engine.name}",
-        f"Sample directory: {SAMPLE_DIR}",
-        f"Sample count: {len(samples)}",
-        f"Expected sample count: {len(EXPECTED_SAMPLE_NAMES)}",
-        "",
-    ]
     passed = 0
     failed = 0
 
@@ -127,15 +113,9 @@ def main() -> int:
             else:
                 failed += 1
                 status = "FAIL"
-            line = f"[{status}] {sample.name} ({sample.stat().st_size} bytes): {detail}"
-            print(line)
-            lines.append(line)
+            print(f"[{status}] {sample.name} ({sample.stat().st_size} bytes): {detail}")
 
-    summary = f"\nSUMMARY: {passed}/{len(samples)} passed; {failed} failed"
-    print(summary)
-    lines.append(summary)
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"\nSUMMARY: {passed}/{len(samples)} passed; {failed} failed")
     return 0 if failed == 0 else 1
 
 

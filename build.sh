@@ -10,7 +10,6 @@ BINARY_NAME="unren-go"
 # GOOS GOARCH output suffix
 TARGETS=(
     "windows amd64 windows-x64.exe"
-    "windows 386 windows-x86.exe"
     "windows arm64 windows-arm64.exe"
     "linux amd64 linux-x64"
     "linux 386 linux-x86"

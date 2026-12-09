@@ -103,13 +103,18 @@ func TestEnableLanguageSelectorWritesStandaloneScreenIdempotently(t *testing.T) 
 		t.Fatal(err)
 	}
 	content := string(generated)
+	if strings.Contains(content, "translator.languages") {
+		t.Fatal("language selector must not mutate Ren'Py's internal translator registry")
+	}
 	for _, required := range []string{
 		"config.gamedir",
 		"os.listdir(language_root)",
 		"_unren_tl_language_directories",
-		"renpy.game.script.translator",
+		"renpy.known_languages()",
+		"entry in known_languages",
 		"config.overlay_screens.append(\"unren_language_hotkey\")",
 		"key \"K_F6\" action Show(\"unren_language_menu\")",
+		"textbutton \"Language (F6)\" action Show(\"unren_language_menu\")",
 		"Language(None)",
 		"Language(language)",
 	} {
