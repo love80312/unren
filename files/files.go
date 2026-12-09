@@ -1,10 +1,11 @@
 // Package files provides embedded file access for UnRen templates and scripts.
-// Files are embedded at compile time using Go's embed directive.
+// Files are embedded at compile time using the Go embed directive.
 package files
 
 import (
 	"bytes"
 	"embed"
+	"fmt"
 	"os"
 	"path/filepath"
 	"text/template"
@@ -24,6 +25,9 @@ var unrpycPy3 embed.FS
 
 //go:embed python/unrpyc_py2/*
 var unrpycPy2 embed.FS
+
+//go:embed python/unrpyc_autodetect/*
+var unrpycAutodetect embed.FS
 
 // GetRPYContent returns the content of a static RPY file.
 // For templated files, use GetRPYTemplated instead.
@@ -73,7 +77,7 @@ var RPYFiles = struct {
 
 // GetRPATool returns the shared rpatool Python script content.
 // The python3 argument is retained for API compatibility. The Python 2 and
-// Python 3 copies were identical, so both runtime paths use python/rpatool.py.
+// Python 3 copies were byte-for-byte identical, so both runtime paths use python/rpatool.py.
 func GetRPATool(_ bool) ([]byte, error) {
 	return rpaScripts.ReadFile("python/rpatool.py")
 }
@@ -83,63 +87,121 @@ func GetRPAFallback() ([]byte, error) {
 	return rpaScripts.ReadFile("python/rpa.py")
 }
 
-// ExtractUnrpyc extracts the unrpyc decompiler files to the specified directory.
-// If python3 is true, extracts the Python 3 version; otherwise Python 2.
-// Structure matches the batch script: unrpyc.py and deobfuscate.py are placed
-// in destDir, while other files go into destDir/decompiler/ as a package.
+// ExtractUnrpyc extracts the selected unrpyc implementation to destDir.
+// The upstream scripts are retained as *_core.py. A small compatibility
+// launcher and slot-aware deobfuscation adapter are installed under the
+// original module names so existing Runner commands gain automatic fallback.
 func ExtractUnrpyc(destDir string, python3 bool) error {
-	var fs embed.FS
-	var prefix string
+	if destDir == "" {
+		return fmt.Errorf("unrpyc extraction destination is empty")
+	}
 
+	var embedded embed.FS
+	var prefix string
 	if python3 {
-		fs = unrpycPy3
+		embedded = unrpycPy3
 		prefix = "python/unrpyc_py3"
 	} else {
-		fs = unrpycPy2
+		embedded = unrpycPy2
 		prefix = "python/unrpyc_py2"
 	}
 
-	entries, err := fs.ReadDir(prefix)
+	entries, err := embedded.ReadDir(prefix)
 	if err != nil {
-		return err
+		return fmt.Errorf("讀取內嵌 unrpyc 資料夾 %q 失敗：%w", prefix, err)
 	}
 
-	// Create decompiler package directory
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return fmt.Errorf("建立 unrpyc 暫存目錄失敗：%w", err)
+	}
 	decompilerDir := filepath.Join(destDir, "decompiler")
 	if err := os.MkdirAll(decompilerDir, 0755); err != nil {
-		return err
+		return fmt.Errorf("建立 decompiler 套件目錄失敗：%w", err)
 	}
 
-	// Files that should go in the root (outside decompiler package)
-	// These scripts import the decompiler package, so they must be outside
-	rootFiles := map[string]bool{
-		"unrpyc.py":      true,
-		"deobfuscate.py": true,
+	// Write the package entry point explicitly. Python 2 requires this file
+	// for a directory to be importable as a regular package.
+	packageInit, err := embedded.ReadFile(prefix + "/__init__.py")
+	if err != nil {
+		return fmt.Errorf("內嵌 unrpyc 套件缺少必要檔案 %s/__init__.py：%w", prefix, err)
+	}
+	if len(packageInit) == 0 {
+		return fmt.Errorf("內嵌 unrpyc 套件入口檔 %s/__init__.py 是空檔", prefix)
+	}
+	if err := os.WriteFile(filepath.Join(decompilerDir, "__init__.py"), packageInit, 0644); err != nil {
+		return fmt.Errorf("寫入 decompiler/__init__.py 失敗：%w", err)
 	}
 
-	// Extract each file to the appropriate location
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || entry.Name() == "__init__.py" {
 			continue
 		}
 
-		content, err := fs.ReadFile(prefix + "/" + entry.Name())
+		content, err := embedded.ReadFile(prefix + "/" + entry.Name())
 		if err != nil {
-			return err
+			return fmt.Errorf("讀取內嵌 unrpyc 檔案 %s 失敗：%w", entry.Name(), err)
+		}
+		if len(content) == 0 {
+			return fmt.Errorf("內嵌 unrpyc 檔案 %s 是空檔", entry.Name())
 		}
 
-		// Determine destination path based on file type
-		var destPath string
-		if rootFiles[entry.Name()] {
-			// Main scripts go in destDir (can import decompiler package)
-			destPath = filepath.Join(destDir, entry.Name())
-		} else {
-			// Package files go in decompiler/
-			destPath = filepath.Join(decompilerDir, entry.Name())
+		var destination string
+		switch entry.Name() {
+		case "unrpyc.py":
+			// Keep the original upstream script as a subprocess target. The
+			// auto launcher is written below at the public entry-point path.
+			destination = filepath.Join(destDir, "unrpyc_core.py")
+		case "deobfuscate.py":
+			// Preserve upstream extractors/decryptors behind the slot adapter.
+			destination = filepath.Join(destDir, "deobfuscate_core.py")
+		default:
+			destination = filepath.Join(decompilerDir, entry.Name())
 		}
 
-		if err := os.WriteFile(destPath, content, 0644); err != nil {
-			return err
+		if err := os.WriteFile(destination, content, 0644); err != nil {
+			return fmt.Errorf("寫入 unrpyc 檔案 %s 失敗：%w", destination, err)
+		}
+	}
+
+	// Install the Python 2/3-compatible automatic retry launcher and the
+	// slot-aware deobfuscation adapter. The standard decoder remains first;
+	// --try-harder is attempted only after standard decoding fails.
+	launcher, err := unrpycAutodetect.ReadFile("python/unrpyc_autodetect/auto_unrpyc.py")
+	if err != nil {
+		return fmt.Errorf("讀取自動反編譯啟動器失敗：%w", err)
+	}
+	adapter, err := unrpycAutodetect.ReadFile("python/unrpyc_autodetect/auto_deobfuscate.py")
+	if err != nil {
+		return fmt.Errorf("讀取自動備援解碼器失敗：%w", err)
+	}
+	if len(launcher) == 0 || len(adapter) == 0 {
+		return fmt.Errorf("自動備援解碼器的內嵌檔案不完整")
+	}
+	if err := os.WriteFile(filepath.Join(destDir, "unrpyc.py"), launcher, 0644); err != nil {
+		return fmt.Errorf("寫入自動反編譯啟動器失敗：%w", err)
+	}
+	if err := os.WriteFile(filepath.Join(destDir, "deobfuscate.py"), adapter, 0644); err != nil {
+		return fmt.Errorf("寫入自動備援解碼器失敗：%w", err)
+	}
+
+	// Validate all entry points used by the launcher and both upstream
+	// modules. This catches packaging errors before Python reports a vague
+	// ImportError from inside unrpyc.py.
+	requiredFiles := []string{
+		filepath.Join(destDir, "unrpyc.py"),
+		filepath.Join(destDir, "unrpyc_core.py"),
+		filepath.Join(destDir, "deobfuscate.py"),
+		filepath.Join(destDir, "deobfuscate_core.py"),
+		filepath.Join(decompilerDir, "__init__.py"),
+		filepath.Join(decompilerDir, "renpycompat.py"),
+	}
+	for _, path := range requiredFiles {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("unrpyc 套件解出不完整，缺少必要檔案 %s：%w", path, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("unrpyc 套件解出不完整，必要檔案不是非空一般檔案：%s", path)
 		}
 	}
 
