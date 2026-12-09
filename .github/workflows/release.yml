@@ -74,6 +74,33 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  windows-integration:
+    name: Test Go runner with the portable decoder (Windows)
+    needs: rpycdec-windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      UNREN_RPYCDEC: ${{ github.workspace }}\dist\rpycdec-windows-x64.exe
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download portable RPYC decoder
+        uses: actions/download-artifact@v7
+        with:
+          name: rpycdec-windows-x64
+          path: dist
+
+      - name: Run native Windows Go tests and real decoder integration test
+        shell: pwsh
+        run: go test ./... -count=1 -v
+
   build:
     name: Test and compile all platforms
     needs: rpycdec-windows-x64
@@ -118,7 +145,7 @@ jobs:
 
   sample-validation:
     name: Require all RPYC corpus samples to pass
-    needs: [rpycdec-windows-x64, build]
+    needs: [rpycdec-windows-x64, windows-integration, build]
     runs-on: ubuntu-latest
     steps:
       - name: Fail the workflow when any supplied sample failed
