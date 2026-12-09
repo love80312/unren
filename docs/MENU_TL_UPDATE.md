@@ -12,7 +12,7 @@
 8. 略過未讀內容
 9. 回滾與滾輪操作
 10. TL 語言切換器（滑鼠移入展開／F6）
-11. 將存檔位置改為 GAME/save
+11. 單一存檔位置（GAME/saves）
 
 選項 3 不修改便利功能；選項 4 執行 1、2、6–9；選項 5 僅執行 6–9。選項 10、11 都是獨立選項，不會被 4、5 自動套用。
 
@@ -34,8 +34,12 @@
 - 不再替換 `renpy.block_rollback`，因此保留遊戲作者設定的回滾界線。
 - 回滾長度和硬限制維持 256；這是擴增範圍，不是無限回滾。
 
-## 遊戲內存檔
+## 單一遊戲內存檔位置
 
-選項 11 會建立 `game/save/` 及 `game/unren-save-location.rpy`。RPY 在 `python early` 階段設定 `config.savedir` 為 `config.gamedir/save`（單數 `save`，不是 Ren’Py 的 `saves` 預設資料夾），將桌面平台存檔與 persistent 資料寫入遊戲內的 `save` 資料夾。Android／iOS／瀏覽器版本保留平台原本的存檔路徑。
+選項 11 會建立 `game/saves/` 及 `game/unren-save-location.rpy`。在 Windows 等桌面平台，RPY 會在 `python early` 階段將 `config.savedir` 指向 `config.gamedir/saves`，與 Ren'Py 7.8.2 內建的遊戲資料夾存檔位置完全相同。Ren'Py 的 `MultiLocation` 會把相同路徑去重，因此不會再另外使用 AppData 主存檔目錄。
 
-這項功能不會自動搬移或刪除原本 `%APPDATA%\RenPy\...` 的存檔；啟用後舊存檔不會自動出現在新位置。需要舊存檔時，請先手動備份，再自行複製至 `game/save/`。遊戲目錄必須可寫入；安裝在唯讀位置可能無法存檔。此選項刻意不加入選項 4、5 的組合執行。移除 UnRen 修補檔不會刪除 `game/save/` 及其內容。
+Ren'Py 7.8.2 的 `00sync.rpy` 會在 `init 1100` 將 `config.savedir/sync` 加入 `config.extra_savedirs`。UnRen 的修補檔在 `init 1101` 清空 `config.extra_savedirs` 並停用 `config.has_sync`，避免 Sync 重新加入第二個存檔位置。Android、iOS、macOS app bundle、瀏覽器版本保留平台原本的存檔管理方式。
+
+啟用後只使用 `game/saves/`。既有 `%APPDATA%\RenPy\...` 存檔不會自動搬移或刪除；需要保留的 `.save` 與 `persistent` 請先備份，再手動複製到 `game/saves/`，並確認不要用較舊的 persistent 覆蓋較新的資料。 舊版選項 11 建立的單數 `game/save/` 資料夾會保留，不會自動刪除或搬移；此修正版不再使用它。
+
+這項功能會清空所有 `config.extra_savedirs`，不只停用 Ren'Py Sync；依賴自訂額外存檔目錄或 Sync 的遊戲功能也會一併停用。遊戲安裝目錄必須可寫入。移除 `unren-save-location.rpy` 可恢復遊戲原本的存檔路徑設定；移除 UnRen 修補檔不會刪除 `game/saves/` 及其內容。

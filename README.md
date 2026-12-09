@@ -1,4 +1,4 @@
-> **README 維護備註：** 本文件由 ChatGPT 協助整理，日期：2026-12-09。
+> **README 維護備註：** 本文件由 ChatGPT 協助整理，日期：2026-12-10。
 
 # UnRen-Go
 
@@ -19,7 +19,7 @@ This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine 
 - **Skip Unseen Content**: Force-enable skipping of unseen text.
 - **Extended Rollback**: Extend the rollback limit and preserve existing game key bindings; add mouse-wheel-up rollback and mouse-wheel-down dialogue dismissal.
 - **TL Language Selector**: Add an independent, hover-expandable language selector (F6) that lists loaded language subdirectories under `game/tl/` without editing the game's `screens.rpy` or `game_menu`.
-- **Game-Local Saves**: Optional patch to store desktop saves under `game/save` instead of the platform-specific Ren'Py user data directory.
+- **Single Game-Local Save Location**: Optional patch to make desktop saves and persistent data use only `game/saves`; Ren'Py Sync and all extra save locations are disabled for this option.
 - **Controlled Source Cleanup**: Remove eligible RPA, RPYC, and RPYMC source files only after their respective processing steps succeed.
 - **Output Protection**: Existing `.rpy` files are not overwritten; failed staged outputs are discarded and original `.rpyc` files are retained.
 
@@ -105,7 +105,7 @@ The interactive menu provides the following operations:
 8. Enable skipping unseen content.
 9. Extend rollback and enable mouse-wheel dialogue controls.
 10. Install the optional hover-expandable TL language selector (F6).
-11. Store saves in `game/save`.
+11. Use only `game/saves` for desktop saves and persistent data.
 
 Option 3 does not change game convenience settings. Option 4 performs extraction, decompilation, and options 6-9. Option 5 only applies options 6-9. Options 10 and 11 are separate and are not included in options 4 or 5.
 
@@ -121,11 +121,15 @@ The selector does not create translations or translate any text. A language fold
 
 The visible button and F6 hotkey are provided by an overlay screen. A game that suppresses overlay screens in a particular context may hide both entry points in that context; the original preferences screen remains untouched.
 
-### Game-local save directory
+### Single game-local save directory
 
-Choose option 11 to create `game/unren-save-location.rpy` and `game/save/`. The patch sets `config.savedir` during Ren'Py's `python early` phase to the exact `game/save` path on desktop platforms. Android, iOS, and browser builds keep their platform-managed save locations.
+Choose option 11 to create `game/unren-save-location.rpy` and verify/create `game/saves/`. On desktop platforms, the patch sets `config.savedir` during Ren'Py's `python early` phase to the exact `config.gamedir/saves` path used by Ren'Py's built-in game-local save location. Ren'Py's multi-location manager de-duplicates this identical path, so the AppData location is not added as a second active location.
 
-This is an opt-in change and is intentionally excluded from options 4 and 5. Existing saves in `%APPDATA%\RenPy\...` are not moved or deleted; after enabling this patch, the game will use `game/save`, so copy old saves there manually only when you intend to migrate them. The game installation directory must be writable. Games installed under protected locations such as `Program Files` may fail to save locally; in that case remove `unren-save-location.rpy` to return to the original AppData save location. Removing UnRen patch files does not delete the `game/save` folder or its contents.
+After Ren'Py's built-in Sync initialization, the patch clears `config.extra_savedirs` and disables Ren'Py Sync. This prevents the additional `%APPDATA%\RenPy\...\sync` save location from being used. Android, iOS, macOS app bundles, and browser builds retain their platform-managed save locations.
+
+This is an opt-in change and is intentionally excluded from options 4 and 5. Existing saves in `%APPDATA%\RenPy\...` are not moved or deleted; after enabling this patch, those old saves are no longer part of the active save locations. Back up and manually migrate any required `.save` and `persistent` data into `game/saves/` before using the new location. Do not copy older persistent data over a newer version. Any previous `game/save/` folder created by the earlier option 11 draft is left untouched and is not an active save location under this corrected patch. The game installation directory must be writable. Games installed under protected locations such as `Program Files` may fail to save locally; in that case remove `unren-save-location.rpy` to restore Ren'Py's original path behavior. Removing UnRen patch files does not delete `game/saves/` or its contents.
+
+The patch deliberately clears every entry in `config.extra_savedirs`, not only Ren'Py Sync. Games that depend on custom extra save folders or Ren'Py Sync will no longer use those locations while this patch is active.
 
 ### Command-line mode
 
@@ -164,7 +168,7 @@ This is an opt-in change and is intentionally excluded from options 4 and 5. Exi
 | `--help` | `-h` | Show help and usage. |
 | `--version` | `-v` | Show version information. |
 
-The F6 language selector is currently an interactive-menu operation and is not part of `--all`.
+The F6 language selector and single game-local save patch are currently interactive-menu operations and are not part of `--all`.
 
 `--clean` must be used together with `--extract`, `--decompile`, or `--all`. It does not start an extraction or decompilation operation by itself; invalid combinations are rejected before game detection.
 

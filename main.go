@@ -286,7 +286,7 @@ func printGameInfo(game *detector.GameInfo) {
 	}
 	fmt.Printf("  RPA 壓縮檔：       %d 個\n", len(game.RPAFiles))
 	fmt.Printf("  RPYC 檔案：        %d 個\n", len(game.RPYCFiles))
-	fmt.Printf("  RPYMC 模組：       %d 個\n", len(game.RPYMCFiles))
+	fmt.Printf("  RPYMC 模組：      %d 個\n", len(game.RPYMCFiles))
 	fmt.Println()
 	printSeparator()
 	fmt.Println()
@@ -305,7 +305,7 @@ func printMenu() {
 	fmt.Println("    8) 強制啟用略過未讀內容")
 	fmt.Println("    9) 啟用回滾與滾輪操作")
 	fmt.Println("   10) 啟用 TL 語言切換器（滑鼠移入展開／F6）")
-	fmt.Println("   11) 將存檔位置改為 GAME/save")
+	fmt.Println("   11) 將存檔位置改為 GAME/saves（單一位置）")
 	fmt.Println()
 }
 
@@ -543,14 +543,16 @@ func handleEnableLanguageSelector(game *detector.GameInfo) bool {
 }
 
 func handleEnableGameLocalSaves(game *detector.GameInfo) bool {
-	fmt.Println("  設定遊戲內存檔位置...")
+	fmt.Println("  設定單一遊戲內存檔位置...")
 	p := patcher.New(game.GameDir, nil)
 	if err := p.EnableGameLocalSaves(); err != nil {
 		fmt.Printf("    ! 失敗：%v\n", err)
 		return false
 	}
-	fmt.Println("    + 存檔位置：game/save")
+	fmt.Println("    + 唯一存檔位置：game/saves")
+	fmt.Println("    + Ren'Py Sync 與其他額外存檔位置已停用。")
 	fmt.Println("    ! 原本 C 槽／AppData 的存檔不會自動搬移或刪除。")
+	fmt.Println("    ! 舊版 game/save（單數）資料夾也會保留，不會自動搬移或刪除。")
 	fmt.Println("    ! 遊戲目錄必須有寫入權限；唯讀安裝位置可能無法存檔。")
 	return true
 }
