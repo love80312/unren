@@ -1,23 +1,25 @@
-> **README 維護備註：** 本文件由 ChatGPT 協助整理，日期：2026-11-01。
+> **README 維護備註：** 本文件由 ChatGPT 協助整理，日期：2026-12-09。
 
 # UnRen-Go
 
 Cross-platform Ren'Py game utility, ported from [UnRen 1.0.11d](https://f95zone.to/threads/unren-bat-v1-0-11d-rpa-extractor-rpyc-decompiler-console-developer-menu-enabler.3083/).
 
-This is the personal `gofix_2` branch. It includes additional archive-safety checks, more reliable RPYC decompilation verification, and safer source cleanup and retry handling.
+This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine RPYC decompilation, safer temporary-file handling, and game configuration patches.
 
 ## Features
 
 - **RPA Extraction**: Extract Ren'Py archives in RPA-2.0, RPA-3.0, and RPA-3.2 formats.
-- **RPYC Decompilation**: Decompile compiled `.rpyc` scripts into `.rpy` source files using the Python runtime bundled with the game.
-- **Python 2 / Python 3 Support**: Includes unrpyc v1.3.2 for Python 2.7 and unrpyc v2.0.2 for Python 3.9 or later.
-- **Game Detection**: Detect Ren'Py game directories and identify the bundled Python runtime.
+- **RPYC Decompilation**: Try the standalone `rpycdec` backend first; use bundled `unrpyc` as a per-file compatibility fallback when a suitable game Python runtime is available.
+- **Portable Windows x64 RPYC Engine**: The Actions artifact includes `rpycdec-windows-x64.exe`, which carries its own Python runtime and does not require a system Python installation or the game's Python runtime.
+- **Python 2 / Python 3 Fallback**: Retains unrpyc v1.3.2 for Python 2.7 and unrpyc v2.0.2 for Python 3.9 or later. Ren'Py 7 uses Python 2; Ren'Py 8 uses Python 3.
+- **Format-Aware Decoding**: The RPYC backend detects legacy RPYC and RPC2 containers, tries Slot 1 before Slot 2, and reconstructs the serialized Ren'Py AST.
+- **Game Detection**: Detect Ren'Py game directories and inspect generated version metadata before selecting a fallback Python runtime.
 - **Developer Console/Menu**: Enable the developer console (SHIFT+O) and developer menu (SHIFT+D).
 - **Quick Save/Load**: Enable F5/F9 quick save and load hotkeys.
 - **Skip Unseen Content**: Force-enable skipping of unseen text.
 - **Extended Rollback**: Enable rollback using the mouse wheel.
 - **Controlled Source Cleanup**: Remove eligible RPA and RPYC source files only after their respective processing steps succeed.
-- **Failed Decompilation Recovery**: Remove incomplete output files after failed decompilation attempts so the original RPYC files can be retried.
+- **Output Protection**: Existing `.rpy` files are not overwritten; failed staged outputs are discarded and original `.rpyc` files are retained.
 
 ## Build and download
 
@@ -25,7 +27,8 @@ This is the personal `gofix_2` branch. It includes additional archive-safety che
 
 - Go 1.25.6 or later for building from source.
 - Bash for running the cross-platform build script.
-- A Ren'Py game containing its bundled Python runtime for archive extraction and RPYC decompilation.
+- A game-bundled Python runtime is needed for RPA extraction and the legacy unrpyc fallback.
+- The portable Windows x64 RPYC backend does not require a separate Python installation or a game-bundled Python runtime.
 
 ### Build from source
 
@@ -35,13 +38,13 @@ Build for the current host platform:
 go build -o unren-go .
 ```
 
-Build all supported platforms:
+Build all supported Go platforms:
 
 ```bash
 bash ./build.sh
 ```
 
-The build script generates binaries for the following targets:
+The build script generates the following Go binaries:
 
 | Operating System | Architecture | Output |
 |---|---|---|
@@ -55,23 +58,23 @@ The build script generates binaries for the following targets:
 | macOS | x64 | `unren-go-macos-x64` |
 | macOS | ARM64 | `unren-go-macos-arm64` |
 
-Generated binaries are placed in the `dist/` directory.
+Generated Go binaries are placed in `dist/`.
 
 ### Download GitHub Actions artifacts
 
-The personal build workflow runs when code is pushed to the `gofix_2` branch or when manually started.
+The personal workflow runs on pushes to `gofix_2` and through manual dispatch.
 
 1. Open the repository's **Actions** tab.
-2. Select a successful **Build (Actions Artifact)** run for the `gofix_2` branch.
+2. Select the latest **Build (Actions Artifact)** run for `gofix_2`.
 3. Download the `UnRen-Go-gofix_2-<commit-sha>` artifact.
-4. Extract the downloaded ZIP.
-5. Select the binary matching your operating system and architecture.
+4. Extract the ZIP.
+5. For portable Windows x64 RPYC decompilation, keep `unren-go-windows-x64.exe` and `rpycdec-windows-x64.exe` in the same directory.
 
-The workflow performs Go tests, Python archive-safety tests, and cross-platform builds before uploading the generated binaries.
+The Windows x64 workflow builds the standalone decoder with a pinned `rpycdec` revision and PyInstaller version. Other platforms currently retain the game-Python/unrpyc fallback and do not yet have a matching standalone RPYC executable.
 
-It does not create GitHub Releases, tags, or release assets. Actions artifacts are retained for 30 days.
+The Windows workflow also tests the 17 RPYC files under `未能解/`. It writes per-file results to `rpycdec-sample-test.txt`. The report and binaries are uploaded before the final validation job; the overall Actions run is marked failed if any of the 17 samples fails. A successful Go build or command-line help test alone does not prove sample compatibility.
 
-Note: The workflow performs cross-compilation on Ubuntu. Successful compilation does not replace runtime testing on each target operating system.
+Actions artifacts are retained for 30 days. This workflow does not create GitHub Releases, tags, or release assets. Successful cross-compilation does not replace runtime testing on each target operating system.
 
 ## Usage
 
@@ -83,15 +86,11 @@ Run without arguments to launch the interactive menu:
 ./unren-go
 ```
 
-The program detects the game in the current directory by default.
-
-You can also specify the game directory:
+The program detects the game in the current directory by default. You can also specify the game directory:
 
 ```bash
 ./unren-go /path/to/game
 ```
-
-If the game is not detected, the recovery menu lets you browse to the correct game directory.
 
 The interactive menu provides the following operations:
 
@@ -107,8 +106,6 @@ The interactive menu provides the following operations:
 Source cleanup is disabled in interactive mode for safety.
 
 ### Command-line mode
-
-Run with flags to perform actions without opening the interactive menu:
 
 ```bash
 # Extract RPA archives.
@@ -147,69 +144,47 @@ Run with flags to perform actions without opening the interactive menu:
 
 `--clean` must be used together with `--extract`, `--decompile`, or `--all`. It does not start an extraction or decompilation operation by itself.
 
-Automation mode returns a nonzero exit code when an operation fails, allowing scripts and CI workflows to detect failures.
+Automation mode returns a nonzero exit code when an operation fails, allowing scripts and CI to detect failures.
 
 ## Archive extraction safety
 
-The embedded RPA extraction tools include additional validation to reduce the risk of malformed or malicious archives affecting files outside the intended extraction directory.
+The embedded RPA extraction tools include validation to reduce the risk of malformed or malicious archives affecting files outside the intended extraction directory.
 
-### Index validation
-
-- Uses a restricted unpickler instead of unrestricted pickle loading.
-- Allows only the limited data and byte-encoding operations required by RPA indexes.
+- Uses restricted pickle handling for archive indexes.
 - Limits compressed and decompressed archive-index sizes.
-- Rejects truncated or invalid zlib streams and trailing data.
-- Validates archive entry offsets, lengths, and data-block boundaries.
-
-The maximum decompressed archive index size is 512 MiB. Compressed input is also subject to a separate size limit.
-
-### Output path validation
-
+- Rejects truncated or invalid zlib streams and invalid archive entry boundaries.
 - Rejects absolute paths and parent-directory traversal.
 - Rejects invalid path components, control characters, and reserved Windows device names.
 - Prevents extraction paths from escaping the selected output directory through symbolic-link parent directories.
 - Refuses to overwrite symbolic links, non-regular files, and files with multiple hard links.
-- Writes extracted data to a temporary file before replacing the destination.
+- Writes extracted data to a temporary file before installing the destination.
 
-These checks are applied by both the primary extractor and the RPA-3.0 fallback extractor.
-
-### Fallback extractor
-
-The primary extractor is the modified `rpatool.py` implementation.
-
-If the primary extraction process fails, UnRen-Go attempts to use the simpler `rpa.py` fallback extractor.
-
-The fallback extractor supports RPA-3.0 archives only. It is not a general replacement for the primary extractor.
+The primary extractor is the modified `rpatool.py` implementation. If it fails, UnRen-Go attempts the simpler `rpa.py` fallback, which supports RPA-3.0 only.
 
 ## RPYC decompilation
 
-The program uses the Python runtime bundled with the Ren'Py game instead of requiring a separate system-wide Python installation.
+The decoder selection is based on the RPYC container and serialized data, not solely on the game's displayed Ren'Py version.
 
-The embedded decompiler versions are:
+### Backend order
 
-| Runtime | Bundled decompiler | Python requirement |
-|---|---|---|
-| Python 2 | unrpyc v1.3.2 | Python 2.7 |
-| Python 3 | unrpyc v2.0.2 | Python 3.9 or later |
+1. **Portable `rpycdec`**: On Windows x64, UnRen-Go searches for `rpycdec-windows-x64.exe` beside itself. The `UNREN_RPYCDEC` environment variable can override the path. The standalone engine detects legacy RPYC and RPC2 containers, tries Slot 1 (original source) before Slot 2 (translated source), and uses a restricted pickle unpickler.
+2. **Bundled `unrpyc` fallback**: If the portable engine fails, UnRen-Go attempts the original bundled unrpyc backend when a compatible Python runtime is available in the game. This fallback is attempted independently for each file.
 
-The program searches the game's `lib/` directory for a compatible Python executable and library directory.
+The legacy fallback uses Python 2.7 for Ren'Py 7 and Python 3.9 or later for Ren'Py 8. Generated `renpy/vc_version.py` metadata is checked first. Runtime directory names are used only as a fallback. If both Python 2 and Python 3 runtimes exist and the Ren'Py major version cannot be determined reliably, UnRen-Go refuses to guess and does not launch an incompatible interpreter.
 
-The selected runtime is used to execute the corresponding embedded unrpyc implementation.
+### Portable runtime scope
+
+The Actions workflow currently packages the standalone RPYC engine for Windows x64. Keep `unren-go-windows-x64.exe` and `rpycdec-windows-x64.exe` together. No system Python installation is required for RPYC decompilation through this backend. RPA extraction still requires the game's bundled Python runtime. Other operating systems currently use the existing game-Python/unrpyc fallback.
+
+### Output and source safety
+
+Both RPYC engines write into private sibling staging directories. The unrpyc fallback also reads a temporary copy of the original RPYC. A completed regular output is installed with exclusive file creation, so an existing or concurrently created `.rpy` file is not overwritten. Failed temporary output is discarded. Original `.rpyc` files are retained unless the user explicitly enables `--clean` and the full processing operation succeeds.
+
+Existing `.rpy` files are skipped. The special `un.rpyc` file is also skipped.
 
 ### Decompilation success verification
 
-A successful process exit code alone is not considered sufficient.
-
-For each RPYC file, the program requires all of the following:
-
-1. The decompiler process exits successfully.
-2. The decompiler outputs its explicit one-file success marker.
-3. A new corresponding `.rpy` output exists.
-4. The output is a regular file.
-
-If any condition is not met, the RPYC file is treated as failed and is not eligible for source cleanup.
-
-Existing `.rpy` files are detected before decompilation and skipped. The special `un.rpyc` file is also skipped.
+A process exit code alone is not sufficient. UnRen-Go requires the selected backend to complete successfully and produce a non-empty regular output file in the private staging directory. The output is then installed without overwriting an existing path. For the legacy unrpyc backend, the explicit one-file success marker is also required.
 
 ## Source cleanup behavior
 
@@ -217,77 +192,38 @@ The `--clean` option applies different rules to RPA and RPYC source files.
 
 ### RPA cleanup
 
-RPA archives are removed only when all RPA extraction operations complete without errors.
-
-If an archive cannot be extracted, the RPA cleanup step is skipped.
+RPA archives are removed only when all RPA extraction operations complete without errors. If an archive cannot be extracted, RPA cleanup is skipped.
 
 ### RPYC cleanup
 
-RPYC cleanup is more selective:
-
 - Only RPYC files successfully decompiled during the current run are eligible for removal.
-- The corresponding `.rpy` output must have been newly created and verified as a regular file.
 - Existing `.rpy` outputs are skipped and their RPYC sources are preserved.
 - Failed or unprocessed RPYC files are preserved.
 - The special `un.rpyc` file is never added to the cleanup list.
-- If any RPYC decompilation fails, or the directory traversal reports an error, RPYC cleanup is skipped for that run.
+- If any RPYC decompilation fails, or directory traversal reports an error, RPYC cleanup is skipped for that run.
 
 If an eligible RPYC source cannot be deleted because of a filesystem error, the operation reports a failure.
 
-### Failed output cleanup and retry
-
-A failed decompilation may leave behind a partially written `.rpy` file. That file could otherwise cause the next attempt to be skipped because the output path already exists.
-
-To avoid this problem:
-
-1. The program checks that the corresponding `.rpy` output path does not exist before starting the decompiler.
-2. It runs the decompiler and checks the process result, success marker, and output file.
-3. If the attempt fails, it checks the output path again.
-4. A regular file or symbolic link that appeared at that path is removed so the original `.rpyc` can be retried.
-5. The original `.rpyc` file is retained.
-
-For safety, directories and other special filesystem objects are not automatically removed.
-
-If a failed attempt leaves a directory, named pipe, socket, or another special object at the `.rpy` output path, the program preserves it. Because that path still exists, a subsequent run may skip the corresponding RPYC file. Inspect and move or remove the unusual path manually before retrying.
-
 ## Temporary files
 
-The embedded Python scripts are extracted into a private temporary directory created by UnRen-Go, rather than being written directly into the game directory.
-
-The temporary directory is removed when the runner finishes.
-
-The program also validates temporary-directory ownership before writing or cleaning up, preventing it from treating an arbitrary caller-supplied directory as its own temporary workspace.
+The embedded Python scripts are extracted into a private temporary directory created by UnRen-Go, rather than being written directly into the game directory. The directory is removed when the runner finishes. RPYC outputs are staged beside their respective source files and are removed after installation or failure.
 
 ## Tests and continuous integration
 
-The GitHub Actions workflow is configured to run on pushes to `gofix_2` and through manual dispatch.
+The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It performs:
 
-The workflow performs the following steps:
+1. A Windows x64 standalone `rpycdec` build and CLI smoke tests.
+2. Per-file decompilation attempts against the exact pinned set of 17 Ren'Py 7.8.2 RPYC samples.
+3. Go tests and Python regression tests.
+4. Cross-platform Go builds for nine targets.
+5. Artifact upload, including the portable decoder, main Go binaries, license notices, and sample report.
+6. A final validation job that fails the workflow if any of the 17 samples did not produce a non-empty output.
 
-1. Checks out the repository.
-2. Sets up the Go version specified in `go.mod` (Go 1.25.6).
-3. Runs Go tests:
-
-   ```bash
-   go test ./...
-   ```
-
-4. Runs Python archive-safety tests:
-
-   ```bash
-   python3 -m unittest discover -s scripts -p 'test_*.py' -v
-   ```
-
-5. Builds all nine supported platform targets using `build.sh`.
-6. Uploads the generated binaries as a GitHub Actions artifact.
-
-The archive-safety tests cover restricted pickle loading, bounded decompression, malformed index rejection, archive entry validation, output path traversal, symbolic-link protection, and valid RPA extraction.
+The sample report records the result for each file. See [docs/RPYC_ENGINE.md](docs/RPYC_ENGINE.md) for backend details and test behavior.
 
 ## Version
 
 Current application version: `0.0.6`
-
-Use the following command to display the version:
 
 ```bash
 ./unren-go --version
@@ -295,17 +231,19 @@ Use the following command to display the version:
 
 ## Credits
 
-- **Original UnRen utility:** [Sam](https://f95zone.to/members/sam.7899/) — the original UnRen 1.0.11d Windows batch script from the F95Zone community.
-- **RPYC decompiler:** [unrpyc](https://github.com/CensoredUsername/unrpyc) by Yuri K. Schlesner, CensoredUsername, and Jackmcbarn. This branch includes unrpyc v1.3.2 for Python 2 and v2.0.2 for Python 3. The bundled source retains its MIT license notices.
+- **Original UnRen utility:** [Sam](https://f95zone.to/members/sam.7899/) — the original UnRen 1.0.11d Windows batch script.
+- **RPYC decompiler:** [unrpyc](https://github.com/CensoredUsername/unrpyc) by Yuri K. Schlesner, CensoredUsername, and Jackmcbarn. This branch retains unrpyc v1.3.2 for Python 2 and v2.0.2 for Python 3.
+- **Additional RPYC decoder:** [rpycdec](https://github.com/cnfatal/rpycdec) by cnfatal, pinned to a specific upstream revision for the portable Windows x64 build. Its MIT license is included in `THIRD_PARTY_LICENSES.md`.
 - **RPA extraction:** [rpatool](https://github.com/Shizmob/rpatool) by Shizmob. This project uses a modified, read-only extraction implementation with additional archive-safety checks. The upstream project is licensed under WTFPL v2.
-- **Ren'Py archive format:** Credit for the creation of the Ren'Py archive format and its reference implementation goes to Tom Rothamel (renpytom), as acknowledged by the upstream rpatool project.
+- **Ren'Py:** Credit for the Ren'Py engine and archive format goes to Tom Rothamel (renpytom) and the Ren'Py contributors.
 
 ## License and attribution
 
-This repository does not currently contain a top-level `LICENSE` file. The licenses of bundled third-party components should not be interpreted as a single project-wide license.
+This repository does not currently contain a top-level project `LICENSE` file. The licenses of bundled third-party components should not be interpreted as a single project-wide license.
 
-- The bundled unrpyc source retains its MIT License and copyright notices.
-- The upstream rpatool component is licensed under the WTFPL v2. This branch contains a modified extraction implementation.
+- The bundled unrpyc source retains its MIT license and copyright notices.
+- The `rpycdec` component is MIT licensed; its license is included in `THIRD_PARTY_LICENSES.md`.
+- The upstream rpatool component is licensed under the WTFPL v2.
 - Refer to the respective upstream projects for their full license terms and attribution requirements.
 
 Use these tools only with game files and archives that you are authorized to access, extract, or modify.

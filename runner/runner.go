@@ -1,10 +1,12 @@
 // Package runner provides functionality to execute embedded Python scripts
-// using the game's bundled Python interpreter, similar to the original UnRen batch.
+// using the game's bundled Python interpreter, with a portable RPYC backend
+// preferred when it is available beside UnRen-Go.
 package runner
 
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,52 +30,51 @@ type Runner struct {
 	ownsTempDir bool
 }
 
-// NewRunner creates a new runner for the detected game.
+// NewRunner creates a runner. For RPYC-only tasks a standalone decoder can
+// replace the game's Python runtime; RPA extraction still requires game Python.
 func NewRunner(gameInfo *detector.GameInfo) (*Runner, error) {
 	if gameInfo == nil {
 		return nil, fmt.Errorf("尚未設定遊戲資訊")
 	}
 
-	r := &Runner{
-		GameInfo: gameInfo,
-	}
-
-	// Find Python executable
+	r := &Runner{GameInfo: gameInfo}
 	pythonExe, pythonLib, isPy3, err := r.findPython()
 	if err != nil {
-		return nil, err
+		if findPortableRPYCDecoder() == "" {
+			return nil, err
+		}
+		// The standalone rpycdec engine is self-contained. Mark the fallback
+		// as Python 3 only for display; no Python process is started unless a
+		// game runtime was actually found.
+		r.IsPython3 = true
+		return r, nil
 	}
 	r.PythonExe = pythonExe
 	r.PythonLib = pythonLib
 	r.IsPython3 = isPy3
 
-	// Ensure Python executable is executable on Unix-like systems
 	if runtime.GOOS != "windows" && r.PythonExe != "" {
-		if info, err := os.Stat(r.PythonExe); err == nil {
-			if info.Mode()&0111 == 0 {
-				if err := os.Chmod(r.PythonExe, info.Mode()|0111); err != nil {
-					return nil, fmt.Errorf("無法設定 Python 執行權限：%w", err)
-				}
+		if info, err := os.Stat(r.PythonExe); err == nil && info.Mode()&0111 == 0 {
+			if err := os.Chmod(r.PythonExe, info.Mode()|0111); err != nil {
+				return nil, fmt.Errorf("無法設定 Python 執行權限：%w", err)
 			}
 		}
 	}
-
 	return r, nil
 }
 
-// findPython locates the Python interpreter bundled with the game.
-// Returns: pythonExe path, pythonLib path, isPython3, error
+// findPython locates the game's bundled Python interpreter. Ren'Py 7 is
+// Python 2-based and Ren'Py 8 is Python 3-based, so the detected major version
+// determines the preferred runtime instead of always preferring Python 3.
 func (r *Runner) findPython() (string, string, bool, error) {
 	if r.GameInfo.RootDir == "" {
 		return "", "", false, fmt.Errorf("尚未設定遊戲根目錄")
 	}
-
 	if !r.GameInfo.HasLib || r.GameInfo.LibDir == "" {
 		return "", "", false, fmt.Errorf("找不到 lib 目錄")
 	}
 	libDir := r.GameInfo.LibDir
 
-	// Determine OS prefix and bitness
 	var osPrefix string
 	switch runtime.GOOS {
 	case "windows":
@@ -85,59 +86,75 @@ func (r *Runner) findPython() (string, string, bool, error) {
 	default:
 		osPrefix = "linux"
 	}
-
 	bitness := pythonBitness(runtime.GOOS, runtime.GOARCH)
 
-	// Only select a Mac App Bundle interpreter when this binary is running
-	// on macOS. A Windows/Linux build cannot execute the bundled Mac binary.
 	if runtime.GOOS == "darwin" {
-		// Contents/Resources/lib -> Contents/MacOS/python.
 		macExePath := filepath.Join(filepath.Dir(filepath.Dir(libDir)), "MacOS", "python")
 		if _, err := os.Stat(macExePath); err == nil {
-			return macExePath, libDir, true, nil
+			return macExePath, libDir, r.GameInfo.RenPyVersion >= 8, nil
 		}
 	}
 
-	// Try Python 3 paths first (Ren'Py 8)
 	py3Patterns := []string{
 		filepath.Join(libDir, fmt.Sprintf("py3-%s-%s", osPrefix, bitness)),
 		filepath.Join(libDir, fmt.Sprintf("python3-%s-%s", osPrefix, bitness)),
 	}
-
-	for _, pyDir := range py3Patterns {
-		pythonExe := r.getPythonExe(pyDir)
-		if pythonExe != "" {
-			pythonLib := r.findPythonLib(pyDir)
-			return pythonExe, pythonLib, true, nil
-		}
-	}
-
-	// Try Python 2 paths (Ren'Py 7)
 	py2Patterns := []string{
 		filepath.Join(libDir, fmt.Sprintf("py2-%s-%s", osPrefix, bitness)),
 		filepath.Join(libDir, fmt.Sprintf("python2-%s-%s", osPrefix, bitness)),
 		filepath.Join(libDir, fmt.Sprintf("%s-%s", osPrefix, bitness)), // Legacy
 	}
 
-	for _, pyDir := range py2Patterns {
-		pythonExe := r.getPythonExe(pyDir)
-		if pythonExe != "" {
-			pythonLib := r.findPythonLib(pyDir)
-			return pythonExe, pythonLib, false, nil
+	// If version metadata is unavailable and both runtime families are
+	// present, choosing one by directory order can execute the wrong Python
+	// major version. Refuse that ambiguous fallback instead of risking a
+	// misleading or corrupt decompilation.
+	if r.GameInfo.RenPyVersion == 0 {
+		py3Available := false
+		py2Available := false
+		for _, pyDir := range py3Patterns {
+			if r.getPythonExe(pyDir) != "" {
+				py3Available = true
+				break
+			}
+		}
+		for _, pyDir := range py2Patterns {
+			if r.getPythonExe(pyDir) != "" {
+				py2Available = true
+				break
+			}
+		}
+		if py2Available && py3Available {
+			return "", "", false, fmt.Errorf("同時找到 Python 2 與 Python 3，但無法確認 Ren'Py 版本；為避免使用錯誤直譯器，已停止自動選擇")
 		}
 	}
 
-	// Fallback: search recursively
+	ordered := [][]string{py3Patterns, py2Patterns}
+	if r.GameInfo.RenPyVersion > 0 && r.GameInfo.RenPyVersion < 8 {
+		// Ren'Py 7 requires Python 2; never fall through to a Python 3
+		// runtime if the matching interpreter is missing.
+		ordered = [][]string{py2Patterns}
+	} else if r.GameInfo.RenPyVersion >= 8 {
+		// Ren'Py 8 requires Python 3; never select the legacy Python 2 path.
+		ordered = [][]string{py3Patterns}
+	}
+	for _, group := range ordered {
+		for _, pyDir := range group {
+			pythonExe := r.getPythonExe(pyDir)
+			if pythonExe != "" {
+				return pythonExe, r.findPythonLib(pyDir), strings.Contains(filepath.Base(pyDir), "py3") || strings.Contains(filepath.Base(pyDir), "python3"), nil
+			}
+		}
+	}
+
 	pythonExe, pythonLib, isPy3 := r.searchForPython(libDir)
 	if pythonExe != "" {
 		return pythonExe, pythonLib, isPy3, nil
 	}
-
 	return "", "", false, fmt.Errorf("在以下目錄中找不到 Python 執行檔：%s", libDir)
 }
 
-// pythonBitness maps the host OS/architecture to Ren'Py's platform suffixes.
-// Ren'Py uses Linux aarch64/armv7l, macOS arm64, and Windows x86_64/i686.
+// pythonBitness maps host architectures to Ren'Py platform suffixes.
 func pythonBitness(goos, goarch string) string {
 	switch goarch {
 	case "amd64":
@@ -145,7 +162,6 @@ func pythonBitness(goos, goarch string) string {
 	case "386":
 		return "i686"
 	}
-
 	switch goos {
 	case "linux":
 		switch goarch {
@@ -160,70 +176,101 @@ func pythonBitness(goos, goarch string) string {
 		}
 	case "windows":
 		if goarch == "arm64" {
-			// Ren'Py's Windows runtime is x86_64; Windows on ARM can run it
-			// through its x64 emulation layer.
 			return "x86_64"
 		}
 	}
-
 	return goarch
 }
 
-// getPythonExe returns the python executable path if it exists.
 func (r *Runner) getPythonExe(pyDir string) string {
-	var exeName string
+	exeName := "python"
 	if runtime.GOOS == "windows" {
 		exeName = "python.exe"
-	} else {
-		exeName = "python"
 	}
-
 	pythonPath := filepath.Join(pyDir, exeName)
-	if _, err := os.Stat(pythonPath); err == nil {
+	if info, err := os.Stat(pythonPath); err == nil && info.Mode().IsRegular() {
 		return pythonPath
 	}
 	return ""
 }
 
-// searchForPython recursively searches for python executable.
+func pythonMajorFromCandidate(libDir, candidate string) int {
+	relDir, err := filepath.Rel(libDir, filepath.Dir(candidate))
+	if err == nil {
+		for _, segment := range strings.Split(filepath.ToSlash(relDir), "/") {
+			name := strings.ToLower(segment)
+			if strings.HasPrefix(name, "py3-") || strings.HasPrefix(name, "python3-") ||
+				name == "python3" || strings.HasPrefix(name, "python3.") {
+				return 3
+			}
+			if strings.HasPrefix(name, "py2-") || strings.HasPrefix(name, "python2-") ||
+				name == "python2" || strings.HasPrefix(name, "python2.") {
+				return 2
+			}
+		}
+	}
+	base := strings.ToLower(filepath.Base(candidate))
+	if base == "python3" || base == "python3.exe" {
+		return 3
+	}
+	return 0
+}
+
 func (r *Runner) searchForPython(libDir string) (string, string, bool) {
 	pythonNames := []string{"python", "python.exe", "python3", "python3.exe"}
-
-	var found string
-	var foundDir string
-	var isPy3 bool
-
-	filepath.Walk(libDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+	var candidates []string
+	_ = filepath.Walk(libDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() {
 			return nil
 		}
 		for _, name := range pythonNames {
 			if strings.EqualFold(info.Name(), name) {
-				found = path
-				foundDir = filepath.Dir(path)
-				isPy3 = strings.Contains(strings.ToLower(path), "py3") ||
-					strings.Contains(strings.ToLower(path), "python3")
-				return filepath.SkipAll
+				candidates = append(candidates, path)
+				break
 			}
 		}
 		return nil
 	})
+	if len(candidates) == 0 {
+		return "", "", false
+	}
 
-	if found != "" {
-		pythonLib := r.findPythonLib(foundDir)
-		return found, pythonLib, isPy3
+	hasPython2 := false
+	hasPython3 := false
+	for _, candidate := range candidates {
+		switch pythonMajorFromCandidate(libDir, candidate) {
+		case 2:
+			hasPython2 = true
+		case 3:
+			hasPython3 = true
+		}
+	}
+	preferredMajor := 0
+	if r.GameInfo != nil {
+		preferredMajor = r.GameInfo.RenPyVersion
+	}
+	if preferredMajor == 0 && hasPython2 && hasPython3 {
+		return "", "", false
+	}
+
+	for _, candidate := range candidates {
+		major := pythonMajorFromCandidate(libDir, candidate)
+		if preferredMajor >= 8 && major != 3 {
+			continue
+		}
+		if preferredMajor > 0 && preferredMajor < 8 && major == 3 {
+			continue
+		}
+		return candidate, r.findPythonLib(filepath.Dir(candidate)), major == 3
 	}
 	return "", "", false
 }
 
-// findPythonLib finds the Python library directory containing encodings/.
 func (r *Runner) findPythonLib(pythonHome string) string {
-	// Look for pythonXX or python3.X directories with encodings
 	entries, err := os.ReadDir(pythonHome)
 	if err != nil {
 		return ""
 	}
-
 	for _, entry := range entries {
 		if entry.IsDir() && strings.HasPrefix(strings.ToLower(entry.Name()), "python") {
 			libPath := filepath.Join(pythonHome, entry.Name())
@@ -232,11 +279,9 @@ func (r *Runner) findPythonLib(pythonHome string) string {
 			}
 		}
 	}
-
-	// Also check lib/pythonX.Y paths
 	var foundLib string
-	filepath.Walk(pythonHome, func(path string, info os.FileInfo, err error) error {
-		if err != nil || !info.IsDir() {
+	_ = filepath.Walk(pythonHome, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || !info.IsDir() {
 			return nil
 		}
 		if strings.HasPrefix(strings.ToLower(info.Name()), "python") {
@@ -247,12 +292,10 @@ func (r *Runner) findPythonLib(pythonHome string) string {
 		}
 		return nil
 	})
-
 	return foundLib
 }
 
-// SetupTempDir creates a temporary directory and extracts scripts.
-// The batch script uses the game root directory (maindir) for these scripts.
+// SetupTempDir creates a private temporary directory and extracts RPA scripts.
 func (r *Runner) SetupTempDir() error {
 	if r.TempDir != "" {
 		if r.ownsTempDir {
@@ -263,9 +306,6 @@ func (r *Runner) SetupTempDir() error {
 	if r.GameInfo == nil || r.GameInfo.RootDir == "" {
 		return fmt.Errorf("尚未設定遊戲根目錄，無法建立暫存目錄")
 	}
-
-	// Keep helper scripts and Python cache files out of the game directory.
-	// MkdirTemp creates a private directory (0700 on Unix-like systems).
 	tempDir, err := os.MkdirTemp("", "unren-")
 	if err != nil {
 		return fmt.Errorf("無法建立 UnRen 暫存目錄：%w", err)
@@ -273,7 +313,6 @@ func (r *Runner) SetupTempDir() error {
 	r.TempDir = tempDir
 	r.ownsTempDir = true
 
-	// Extract rpatool and the fallback extractor into our private directory.
 	rpatool, err := files.GetRPATool(r.IsPython3)
 	if err != nil {
 		r.Cleanup()
@@ -283,7 +322,6 @@ func (r *Runner) SetupTempDir() error {
 		r.Cleanup()
 		return fmt.Errorf("無法寫入 rpatool：%w", err)
 	}
-
 	rpaFallback, err := files.GetRPAFallback()
 	if err != nil {
 		r.Cleanup()
@@ -293,68 +331,269 @@ func (r *Runner) SetupTempDir() error {
 		r.Cleanup()
 		return fmt.Errorf("無法寫入 rpa.py：%w", err)
 	}
-
 	return nil
 }
 
-// SetupUnrpyc extracts the unrpyc decompiler.
 func (r *Runner) SetupUnrpyc() error {
-	// Always validate ownership, even when TempDir was set by the caller.
-	// SetupTempDir is idempotent for this Runner's own directory and rejects
-	// caller-supplied paths to prevent writing into arbitrary directories.
+	if r.PythonExe == "" {
+		return fmt.Errorf("沒有可用的遊戲 Python 執行環境；目前只能使用便攜式 RPYC 引擎")
+	}
 	if err := r.SetupTempDir(); err != nil {
 		return err
 	}
-
 	return files.ExtractUnrpyc(r.TempDir, r.IsPython3)
 }
 
-// Cleanup removes the temporary files created beside the game executable.
 func (r *Runner) Cleanup() {
-	// TempDir used to point at the game root. Removing fixed names and entire
-	// subdirectories there could delete pre-existing game files. Only remove
-	// the isolated directory created by this Runner instance.
 	if r.TempDir == "" || !r.ownsTempDir {
 		return
 	}
-
 	_ = os.RemoveAll(r.TempDir)
 	r.TempDir = ""
 	r.ownsTempDir = false
 }
 
-// getPythonEnv returns the environment variables for Python execution.
+// getPythonEnv removes inherited Python overrides before setting a deterministic
+// embedded-runtime environment. In particular, stale PYTHONHOME/PYTHONPATH from
+// another installation must not shadow Ren'Py's modules or UnRen's temp package.
 func (r *Runner) getPythonEnv() []string {
 	pythonHome := filepath.Dir(r.PythonExe)
-
-	env := os.Environ()
-	env = append(env, fmt.Sprintf("PYTHONHOME=%s", pythonHome))
-
-	// Build PYTHONPATH
-	// Batch script sets: PYTHONPATH=%pythondir%;%pythonlibdir%;%maindir%;%decompilerdir%\
-	paths := []string{pythonHome}
+	blocked := map[string]bool{
+		"PYTHONHOME": true, "PYTHONPATH": true, "PYTHONEXECUTABLE": true,
+		"PYTHONUSERBASE": true, "PYTHONSTARTUP": true, "PYTHONINSPECT": true,
+		"PYTHONNOUSERSITE": true, "PYTHONIOENCODING": true,
+	}
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, item := range os.Environ() {
+		key, _, ok := strings.Cut(item, "=")
+		if ok && blocked[strings.ToUpper(key)] {
+			continue
+		}
+		env = append(env, item)
+	}
+	if pythonHome != "" {
+		env = append(env, "PYTHONHOME="+pythonHome)
+	}
+	paths := []string{}
+	if pythonHome != "" {
+		paths = append(paths, pythonHome)
+	}
 	if r.PythonLib != "" {
 		paths = append(paths, r.PythonLib)
 	}
-	// Add game root (maindir) and decompiler dir
 	if r.TempDir != "" {
+		// The parent directory is the import root for decompiler/.
 		paths = append(paths, r.TempDir)
-		paths = append(paths, filepath.Join(r.TempDir, "decompiler"))
-	} else {
-		// Fallback if TempDir not set (shouldn't happen if Setup called)
-		paths = append(paths, r.GameInfo.RootDir)
-		paths = append(paths, filepath.Join(r.GameInfo.RootDir, "decompiler"))
 	}
-
-	sep := string(os.PathListSeparator)
-	env = append(env, fmt.Sprintf("PYTHONPATH=%s", strings.Join(paths, sep)))
-
+	if len(paths) > 0 {
+		env = append(env, "PYTHONPATH="+strings.Join(paths, string(os.PathListSeparator)))
+	}
+	env = append(env, "PYTHONNOUSERSITE=1", "PYTHONIOENCODING=utf-8")
 	return env
 }
 
-// localizeToolOutput translates known user-facing messages emitted by the embedded
-// rpatool and unrpyc scripts. It deliberately leaves paths, filenames, tracebacks,
-// command-line flags, and technical identifiers unchanged.
+// findPortableRPYCDecoder locates the self-contained PyInstaller backend. An
+// explicit environment override is supported for portable/custom deployments.
+func findPortableRPYCDecoder() string {
+	candidates := []string{}
+	if override := strings.TrimSpace(os.Getenv("UNREN_RPYCDEC")); override != "" {
+		candidates = append(candidates, override)
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		switch runtime.GOOS + "/" + runtime.GOARCH {
+		case "windows/amd64":
+			candidates = append(candidates, filepath.Join(dir, "rpycdec-windows-x64.exe"))
+		case "windows/386":
+			candidates = append(candidates, filepath.Join(dir, "rpycdec-windows-x86.exe"))
+		case "linux/amd64":
+			candidates = append(candidates, filepath.Join(dir, "rpycdec-linux-x64"))
+		case "darwin/amd64":
+			candidates = append(candidates, filepath.Join(dir, "rpycdec-macos-x64"))
+		case "darwin/arm64":
+			candidates = append(candidates, filepath.Join(dir, "rpycdec-macos-arm64"))
+		}
+		candidates = append(candidates, filepath.Join(dir, "rpycdec.exe"), filepath.Join(dir, "rpycdec"))
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && info.Mode().IsRegular() {
+			abs, absErr := filepath.Abs(candidate)
+			if absErr == nil {
+				return abs
+			}
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (r *Runner) runPortableRPYC(path string) ([]byte, error) {
+	absPath, absErr := filepath.Abs(path)
+	if absErr != nil {
+		return nil, fmt.Errorf("無法解析 RPYC 絕對路徑：%w", absErr)
+	}
+	path = absPath
+	decoder := findPortableRPYCDecoder()
+	if decoder == "" {
+		return nil, fmt.Errorf("找不到便攜式 rpycdec 引擎")
+	}
+	outDir := filepath.Dir(path)
+	stagingDir, err := os.MkdirTemp(outDir, ".unren-rpyc-")
+	if err != nil {
+		return nil, fmt.Errorf("無法建立 RPYC 暫存輸出目錄：%w", err)
+	}
+	defer os.RemoveAll(stagingDir)
+
+	cmd := exec.Command(decoder, "rpyc", "decompile", path, "-o", stagingDir)
+	cmd.Dir = outDir
+	cmd.Env = cleanPythonEnvironment(os.Environ())
+	output, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		return output, runErr
+	}
+
+	finalExt := ".rpy"
+	if strings.EqualFold(filepath.Ext(path), ".rpymc") {
+		finalExt = ".rpym"
+	}
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	// rpycdec currently writes .rpy for both compiled script extensions.
+	stagedOutput := filepath.Join(stagingDir, base+".rpy")
+	info, err := os.Lstat(stagedOutput)
+	if err != nil {
+		return output, fmt.Errorf("rpycdec 未產生預期輸出 %s：%w", filepath.Base(stagedOutput), err)
+	}
+	if !info.Mode().IsRegular() {
+		return output, fmt.Errorf("rpycdec 輸出不是一般檔案：%s", stagedOutput)
+	}
+
+	finalOutput := strings.TrimSuffix(path, filepath.Ext(path)) + finalExt
+	if err := installStagedRPY(stagedOutput, finalOutput); err != nil {
+		return output, err
+	}
+	return output, nil
+}
+
+func cleanPythonEnvironment(source []string) []string {
+	blocked := map[string]bool{
+		"PYTHONHOME": true, "PYTHONPATH": true, "PYTHONEXECUTABLE": true,
+		"PYTHONUSERBASE": true, "PYTHONSTARTUP": true, "PYTHONINSPECT": true,
+	}
+	result := make([]string, 0, len(source))
+	for _, item := range source {
+		key, _, ok := strings.Cut(item, "=")
+		if ok && blocked[strings.ToUpper(key)] {
+			continue
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+// installStagedRPY copies a completed staged source file to its final path
+// using O_EXCL. A file that appeared during decoding is never overwritten.
+func installStagedRPY(stagedPath, finalPath string) error {
+	info, err := os.Lstat(stagedPath)
+	if err != nil {
+		return fmt.Errorf("找不到暫存反編譯輸出：%w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("暫存反編譯輸出不是一般檔案：%s", stagedPath)
+	}
+	source, err := os.Open(stagedPath)
+	if err != nil {
+		return fmt.Errorf("無法讀取暫存反編譯輸出：%w", err)
+	}
+	defer source.Close()
+	destination, err := os.OpenFile(finalPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return fmt.Errorf("無法建立最終輸出（不覆寫既有檔案）%s：%w", finalPath, err)
+	}
+	_, copyErr := io.Copy(destination, source)
+	closeErr := destination.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(finalPath) // The destination was created exclusively above.
+		if copyErr != nil {
+			return fmt.Errorf("寫入 RPYC 反編譯輸出失敗：%w", copyErr)
+		}
+		return fmt.Errorf("關閉 RPYC 反編譯輸出失敗：%w", closeErr)
+	}
+	return nil
+}
+
+// runUnrpycFallback mirrors the portable engine's staging behavior: the source
+// RPYC is copied into a private sibling directory, unrpyc writes there, and a
+// completed result is installed with O_EXCL only after its success marker.
+func (r *Runner) runUnrpycFallback(path, unrpycPath string) ([]byte, error) {
+	absPath, absErr := filepath.Abs(path)
+	if absErr != nil {
+		return nil, fmt.Errorf("無法解析 RPYC 絕對路徑：%w", absErr)
+	}
+	path = absPath
+	if r.PythonExe == "" {
+		return nil, fmt.Errorf("沒有可用的遊戲 Python 執行環境")
+	}
+	stagingDir, err := os.MkdirTemp(filepath.Dir(path), ".unren-unrpyc-")
+	if err != nil {
+		return nil, fmt.Errorf("無法建立 unrpyc 暫存目錄：%w", err)
+	}
+	defer os.RemoveAll(stagingDir)
+
+	stagedInput := filepath.Join(stagingDir, filepath.Base(path))
+	source, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("無法讀取原始 RPYC：%w", err)
+	}
+	destination, err := os.OpenFile(stagedInput, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		_ = source.Close()
+		return nil, fmt.Errorf("無法建立 RPYC 暫存副本：%w", err)
+	}
+	_, copyErr := io.Copy(destination, source)
+	sourceCloseErr := source.Close()
+	destinationCloseErr := destination.Close()
+	if copyErr != nil || sourceCloseErr != nil || destinationCloseErr != nil {
+		if copyErr != nil {
+			return nil, fmt.Errorf("複製 RPYC 暫存副本失敗：%w", copyErr)
+		}
+		if sourceCloseErr != nil {
+			return nil, fmt.Errorf("關閉 RPYC 原始檔失敗：%w", sourceCloseErr)
+		}
+		return nil, fmt.Errorf("關閉 RPYC 暫存副本失敗：%w", destinationCloseErr)
+	}
+
+	args := []string{"-O", unrpycPath}
+	if !r.IsPython3 {
+		args = append(args, "--init-offset")
+	}
+	args = append(args, stagedInput)
+	cmd := exec.Command(r.PythonExe, args...)
+	cmd.Dir = stagingDir
+	cmd.Env = r.getPythonEnv()
+	output, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		return output, runErr
+	}
+	if !bytes.Contains(output, []byte("> 1 file were successfully decompiled.")) {
+		return output, fmt.Errorf("unrpyc 未回報單檔反編譯成功")
+	}
+
+	stagedOutputExt := ".rpy"
+	finalOutputExt := ".rpy"
+	if strings.EqualFold(filepath.Ext(path), ".rpymc") {
+		finalOutputExt = ".rpym"
+	}
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	stagedOutput := filepath.Join(stagingDir, base+stagedOutputExt)
+	finalOutput := strings.TrimSuffix(path, filepath.Ext(path)) + finalOutputExt
+	if err := installStagedRPY(stagedOutput, finalOutput); err != nil {
+		return output, err
+	}
+	return output, nil
+}
+
+// localizeToolOutput translates known user-facing messages emitted by tools.
 func localizeToolOutput(output []byte) string {
 	s := string(output)
 	replacer := strings.NewReplacer(
@@ -386,26 +625,18 @@ func localizeToolOutput(output []byte) string {
 		"Unable to find the right slot to load from the rpyc file. The file header structure has been changed. File header:", "無法從 RPYC 檔案找到可載入的資料區塊。檔案標頭結構可能已遭修改。檔案標頭：",
 		"Did not find a zlib compressed blob where it was expected. Either the header has been modified or the file structure has been changed. File header:", "在預期位置找不到 zlib 壓縮資料。檔案標頭或檔案結構可能已遭修改。檔案標頭：",
 		"Warning: analysis found signs that this .rpyc file was generated by ren'py ", "警告：分析結果顯示，此 .rpyc 檔案可能由 Ren'Py ",
-		" or below, while this unrpyc version targets ren'py \n    version 8. Decompilation will still be attempted, but errors or incorrect \n    decompilation might occur. ", " 或更舊版本產生，而目前的 unrpyc 版本主要針對 Ren'Py 8。仍會嘗試反編譯，但可能發生錯誤或產生不正確的結果。 ",
 		"Skipping ", "略過 ",
 		" already exists.", " 已存在。",
 		"Decompiling ", "正在反編譯 ",
-		"Extracting translations from ", "正在擷取翻譯資料：",
-		"Error while extracting translations from ", "擷取翻譯資料時發生錯誤：",
-		"Error while decompiling ", "反編譯時發生錯誤：",
 		"Input path not found: ", "找不到輸入路徑：",
 		"Found no script files to decompile.", "找不到可反編譯的腳本檔案。",
 		"Found 1 file to process. Performing decompilation using 1 worker.", "找到 1 個待處理檔案，使用 1 個工作程序進行反編譯。",
 		"Processed 1 file.", "已處理 1 個檔案。",
 		"> 1 file were successfully decompiled.", "成功反編譯 1 個檔案。",
-		"> 1 file did not have the correct header, these were ignored.", "1 個檔案的標頭格式不正確，已略過。",
 		"> 1 file failed to decompile due to errors.", "1 個檔案反編譯失敗。",
-		"> 1 file were skipped as the output file already existed.", "1 個檔案因輸出檔案已存在而略過。",
-		"> 1 file failed translation extraction.", "1 個檔案擷取翻譯資料失敗。",
 		"To overwrite existing files instead of skipping them, use the --clobber flag.", "若要覆寫已存在的輸出檔案，而非略過，請使用 --clobber 參數。",
 		"To attempt to bypass modifications to the file header, use the --try-harder flag.", "若要嘗試處理遭修改的檔案標頭，請使用 --try-harder 參數。",
 		"Errors were encountered during decompilation. Check the log for more information.", "反編譯過程發生錯誤，請查看記錄以取得詳細資訊。",
-		"When making a bug report, please include this entire log.", "回報問題時，請附上完整的記錄內容。",
 		"Bad format in custom sl displayable registration:", "自訂 SL displayable 註冊格式錯誤：",
 		"Bad child node count in custom sl displayable registration:", "自訂 SL displayable 的子節點數量錯誤：",
 		"must be executed with Python 3.9 or later.", "必須使用 Python 3.9 或更新版本執行。",
@@ -414,15 +645,11 @@ func localizeToolOutput(output []byte) string {
 	return replacer.Replace(s)
 }
 
-// runWithLocalizedOutput executes a child process and writes its captured output
-// after translating known interface messages. Exit status and command behavior
-// remain unchanged.
 func runWithLocalizedOutput(cmd *exec.Cmd) ([]byte, error) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-
 	err := cmd.Run()
 	if stdout.Len() > 0 {
 		fmt.Print(localizeToolOutput(stdout.Bytes()))
@@ -430,7 +657,6 @@ func runWithLocalizedOutput(cmd *exec.Cmd) ([]byte, error) {
 	if stderr.Len() > 0 {
 		fmt.Fprint(os.Stderr, localizeToolOutput(stderr.Bytes()))
 	}
-
 	output := make([]byte, 0, stdout.Len()+stderr.Len())
 	output = append(output, stdout.Bytes()...)
 	output = append(output, stderr.Bytes()...)
@@ -439,82 +665,92 @@ func runWithLocalizedOutput(cmd *exec.Cmd) ([]byte, error) {
 
 // ExtractRPA extracts an RPA archive using the embedded rpatool.
 func (r *Runner) ExtractRPA(rpaPath string) error {
-	// Validate ownership even when TempDir was pre-populated by a caller.
+	if r.PythonExe == "" {
+		return fmt.Errorf("RPA 解包需要遊戲內建 Python；便攜式 rpycdec 僅負責 RPYC 反編譯")
+	}
 	if err := r.SetupTempDir(); err != nil {
 		return err
 	}
-
 	rpatoolPath := filepath.Join(r.TempDir, "_rpatool.py")
 	rpaFallbackPath := filepath.Join(r.TempDir, "_rpa.py")
 	outputDir := filepath.Dir(rpaPath)
 	env := r.getPythonEnv()
 
-	// First try rpatool.py with extract flag
 	cmd := exec.Command(r.PythonExe, "-O", rpatoolPath, "-x", rpaPath, "-o", outputDir)
 	cmd.Dir = outputDir
 	cmd.Env = env
-
 	if _, err := runWithLocalizedOutput(cmd); err != nil {
-		// Fallback to rpa.py (simpler extractor)
 		fmt.Println("    改用備援解包工具重試...")
 		cmd = exec.Command(r.PythonExe, rpaFallbackPath, rpaPath)
 		cmd.Dir = outputDir
 		cmd.Env = env
-
 		if _, err := runWithLocalizedOutput(cmd); err != nil {
 			return fmt.Errorf("RPA 解包失敗：%w", err)
 		}
 	}
-
 	return nil
 }
 
-// DecompileRPYC decompiles an RPYC file to RPY.
+// DecompileRPYC tries the portable rpycdec backend first, then the original
+// bundled unrpyc implementation when a Ren'Py Python runtime is available.
 func (r *Runner) DecompileRPYC(rpycPath string) error {
+	outExt := ".rpy"
+	if strings.EqualFold(filepath.Ext(rpycPath), ".rpymc") {
+		outExt = ".rpym"
+	}
+	outPath := strings.TrimSuffix(rpycPath, filepath.Ext(rpycPath)) + outExt
+	if _, statErr := os.Lstat(outPath); statErr == nil {
+		return fmt.Errorf("輸出檔案已存在，為避免覆寫予以略過：%s", outPath)
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("無法檢查輸出檔案 %s：%w", outPath, statErr)
+	}
+	if findPortableRPYCDecoder() != "" {
+		output, err := r.runPortableRPYC(rpycPath)
+		if err == nil {
+			return nil
+		}
+		if r.PythonExe == "" {
+			return fmt.Errorf("rpycdec 反編譯失敗：%w\n%s", err, localizeToolOutput(output))
+		}
+	}
+	if r.PythonExe == "" {
+		return fmt.Errorf("找不到可用的 RPYC 解碼引擎或遊戲 Python 執行環境")
+	}
 	if err := r.SetupUnrpyc(); err != nil {
 		return fmt.Errorf("無法設定 unrpyc：%w", err)
 	}
-
 	unrpycPath := filepath.Join(r.TempDir, "unrpyc.py")
-	env := r.getPythonEnv()
-
-	args := []string{"-O", unrpycPath}
-	if !r.IsPython3 {
-		args = append(args, "--init-offset")
+	output, err := r.runUnrpycFallback(rpycPath, unrpycPath)
+	if len(output) > 0 {
+		fmt.Print(localizeToolOutput(output))
 	}
-	args = append(args, rpycPath)
-
-	cmd := exec.Command(r.PythonExe, args...)
-	cmd.Dir = filepath.Dir(rpycPath)
-	cmd.Env = env
-
-	_, err := runWithLocalizedOutput(cmd)
 	return err
 }
 
-// DecompileAllRPYC decompiles all RPYC files in the game directory.
-// Returns: success count, skipped count, failed count, error.
-// This compatibility wrapper preserves the original method signature.
 func (r *Runner) DecompileAllRPYC() (int, int, int, error) {
 	success, skipped, failed, _, err := r.DecompileAllRPYCWithFiles()
 	return success, skipped, failed, err
 }
 
-// DecompileAllRPYCWithFiles decompiles all RPYC files and also returns the
-// source RPYC paths whose corresponding RPY outputs were newly created and
-// verified as regular files. Callers may remove only these returned paths.
+// DecompileAllRPYCWithFiles uses portable rpycdec first when available. Each
+// file falls back independently to unrpyc; successful outputs are only counted
+// when the engine exits successfully and creates a regular .rpy file.
 func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
-	if err := r.SetupUnrpyc(); err != nil {
-		return 0, 0, 0, nil, fmt.Errorf("無法設定 unrpyc：%w", err)
+	portableDecoder := findPortableRPYCDecoder()
+	unrpycReady := false
+	unrpycPath := ""
+	if portableDecoder == "" {
+		if r.PythonExe == "" {
+			return 0, 0, 0, nil, fmt.Errorf("找不到便攜式 rpycdec，也找不到遊戲 Python 執行環境")
+		}
+		if err := r.SetupUnrpyc(); err != nil {
+			return 0, 0, 0, nil, fmt.Errorf("無法設定 unrpyc：%w", err)
+		}
+		unrpycReady = true
+		unrpycPath = filepath.Join(r.TempDir, "unrpyc.py")
 	}
-
-	unrpycPath := filepath.Join(r.TempDir, "unrpyc.py")
-	env := r.getPythonEnv()
 	gameDir := r.GameInfo.GameDir
-
-	success := 0
-	skipped := 0
-	failed := 0
+	success, skipped, failed := 0, 0, 0
 	var succeededFiles []string
 	lastDir := ""
 
@@ -528,15 +764,11 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		if info.IsDir() || !strings.HasSuffix(strings.ToLower(path), ".rpyc") {
 			return nil
 		}
-
-		// Skip un.rpyc (special Ren'Py file).
 		baseName := filepath.Base(path)
 		nameWithoutExt := strings.TrimSuffix(baseName, filepath.Ext(baseName))
 		if strings.ToLower(nameWithoutExt) == "un" {
 			return nil
 		}
-
-		// Show directory change (like batch script).
 		currentDir := filepath.Dir(path)
 		if currentDir != lastDir {
 			lastDir = currentDir
@@ -547,8 +779,6 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 			fmt.Printf("  目前目錄：'%s'\n", relDir)
 		}
 
-		// Never treat a pre-existing output (including a symlink) as a newly
-		// decompiled file. It must not be eligible for --clean removal.
 		rpyPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".rpy"
 		if _, statErr := os.Lstat(rpyPath); statErr == nil {
 			fmt.Printf("    \"%s.rpy\" 已存在，略過\n", nameWithoutExt)
@@ -557,34 +787,56 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		} else if !os.IsNotExist(statErr) {
 			return fmt.Errorf("無法檢查輸出檔案 %s：%w", rpyPath, statErr)
 		}
-
-		// Show decompiling message with file size (like batch script).
 		fmt.Printf("    + 正在反編譯 \"%s\" - %d bytes\n", baseName, info.Size())
 
-		args := []string{"-O", unrpycPath}
-		if !r.IsPython3 {
-			args = append(args, "--init-offset")
+		var output []byte
+		portableSucceeded := false
+		if portableDecoder != "" {
+			output, engineErr := r.runPortableRPYC(path)
+			if engineErr == nil {
+				portableSucceeded = true
+			} else {
+				fmt.Printf("    ! 便攜式 rpycdec 未能完成 %s。錯誤：%v\n", baseName, engineErr)
+				if len(output) > 0 {
+					fmt.Printf("    rpycdec 輸出：\n%s\n", string(output))
+				}
+			}
 		}
-		args = append(args, path)
-
-		cmd := exec.Command(r.PythonExe, args...)
-		cmd.Dir = filepath.Dir(path)
-		cmd.Env = env
-
-		output, cmdErr := cmd.CombinedOutput()
-		successMarker := bytes.Contains(output, []byte("> 1 file were successfully decompiled."))
-		outInfo, statErr := os.Lstat(rpyPath)
-		validOutput := statErr == nil && outInfo.Mode().IsRegular()
-
-		// A zero exit status alone is insufficient: unrpyc can report per-file
-		// worker errors in its summary and still exit successfully. Require both
-		// the explicit one-file success marker and a newly created regular RPY.
-		if cmdErr == nil && successMarker && validOutput {
+		if portableSucceeded {
 			success++
 			succeededFiles = append(succeededFiles, path)
 			return nil
 		}
 
+		if r.PythonExe == "" {
+			fmt.Printf("    - 沒有可用的第二解碼引擎，保留原始 RPYC：%s\n", baseName)
+			failed++
+			return nil
+		}
+		if !unrpycReady {
+			if setupErr := r.SetupUnrpyc(); setupErr != nil {
+				fmt.Printf("    - 無法啟動 unrpyc 備援：%v\n", setupErr)
+				failed++
+				return nil
+			}
+			unrpycReady = true
+			unrpycPath = filepath.Join(r.TempDir, "unrpyc.py")
+		}
+
+		fallbackOutput, cmdErr := r.runUnrpycFallback(path, unrpycPath)
+		if len(output) > 0 {
+			output = append(append(output, []byte("\n--- unrpyc fallback ---\n")...), fallbackOutput...)
+		} else {
+			output = fallbackOutput
+		}
+		successMarker := cmdErr == nil
+		outInfo, statErr := os.Lstat(rpyPath)
+		validOutput := statErr == nil && outInfo.Mode().IsRegular()
+		if cmdErr == nil && successMarker && validOutput {
+			success++
+			succeededFiles = append(succeededFiles, path)
+			return nil
+		}
 		if cmdErr != nil {
 			fmt.Printf("    - 反編譯 \"%s\" 失敗。錯誤：%v\n", baseName, cmdErr)
 		} else if !successMarker {
@@ -597,28 +849,12 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		if len(output) > 0 {
 			fmt.Printf("    子程序輸出：\n%s\n", localizeToolOutput(output))
 		}
-
-		// The output path was confirmed absent immediately before starting this
-		// child process. If this run left a partial RPY file, remove only that
-		// newly appeared file so the next run can retry. Never touch directories
-		// or other special filesystem objects. Removing a symlink removes only
-		// the link itself, never its target.
-		if removed, cleanupErr := cleanupFailedRPYOutput(rpyPath); cleanupErr != nil {
-			fmt.Printf("    ! 無法清除本次失敗產生的輸出 %s：%v\n", filepath.Base(rpyPath), cleanupErr)
-		} else if removed {
-			fmt.Printf("    - 已移除本次失敗產生的不完整輸出：%s\n", filepath.Base(rpyPath))
-		}
 		failed++
 		return nil
 	})
-
 	return success, skipped, failed, succeededFiles, walkErr
 }
 
-// cleanupFailedRPYOutput removes only an output path that appeared after the
-// caller confirmed it did not exist before running the decompiler. Regular
-// files and symlinks are safe to unlink; directories and special files are
-// preserved because they are not valid unrpyc outputs and may contain user data.
 func cleanupFailedRPYOutput(rpyPath string) (bool, error) {
 	info, err := os.Lstat(rpyPath)
 	if os.IsNotExist(err) {
@@ -627,12 +863,10 @@ func cleanupFailedRPYOutput(rpyPath string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("無法檢查輸出路徑：%w", err)
 	}
-
 	mode := info.Mode()
 	if !mode.IsRegular() && mode&os.ModeSymlink == 0 {
 		return false, fmt.Errorf("輸出路徑不是一般檔案或符號連結（%s），為避免誤刪予以保留", mode)
 	}
-
 	if err := os.Remove(rpyPath); err != nil {
 		return false, fmt.Errorf("無法移除輸出路徑：%w", err)
 	}

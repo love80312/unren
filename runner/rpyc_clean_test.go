@@ -100,7 +100,9 @@ func TestFailedPartialOutputIsRemovedAndCanBeRetried(t *testing.T) {
 	script := "#!/bin/sh\n" +
 		"for arg in \"$@\"; do target=\"$arg\"; done\n" +
 		"out=\"${target%.*}.rpy\"\n" +
-		"attempt=\"${target%.*}.attempted\"\n" +
+		// The fallback now runs against a staged copy. Store this test's attempt
+		// marker one level above the staging directory so it survives cleanup.
+		"attempt=\"$(dirname \"$target\")/../retry.attempted\"\n" +
 		"if [ ! -e \"$attempt\" ]; then\n" +
 		"  printf 'attempted' > \"$attempt\"\n" +
 		"  printf 'partial output' > \"$out\"\n" +
@@ -119,9 +121,6 @@ func TestFailedPartialOutputIsRemovedAndCanBeRetried(t *testing.T) {
 	}
 	defer r.Cleanup()
 
-	// First run simulates a decompiler that writes a partial .rpy but reports
-	// no successful decompilation. The partial output must be removed, while
-	// the original .rpyc must remain available for a retry.
 	success, skipped, failed, candidates, err := r.DecompileAllRPYCWithFiles()
 	if err != nil {
 		t.Fatalf("first decompilation run failed unexpectedly: %v", err)
@@ -136,7 +135,6 @@ func TestFailedPartialOutputIsRemovedAndCanBeRetried(t *testing.T) {
 		t.Fatalf("original .rpyc must remain after failure: %v", err)
 	}
 
-	// Second run sees no stale .rpy and can execute the decompiler again.
 	success, skipped, failed, candidates, err = r.DecompileAllRPYCWithFiles()
 	if err != nil {
 		t.Fatalf("retry failed unexpectedly: %v", err)
