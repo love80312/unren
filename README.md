@@ -4,7 +4,7 @@
 
 Cross-platform Ren'Py game utility, ported from [UnRen 1.0.11d](https://f95zone.to/threads/unren-bat-v1-0-11d-rpa-extractor-rpyc-decompiler-console-developer-menu-enabler.3083/).
 
-This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine RPYC decompilation, safer temporary-file handling, and game configuration patches.
+This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine RPYC decompilation, safer temporary-file handling, and standalone game configuration patches.
 
 ## Features
 
@@ -14,10 +14,11 @@ This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine 
 - **Python 2 / Python 3 Fallback**: Retains unrpyc v1.3.2 for Python 2.7 and unrpyc v2.0.2 for Python 3.9 or later. Ren'Py 7 uses Python 2; Ren'Py 8 uses Python 3.
 - **Format-Aware Decoding**: The compiled-script backend detects legacy RPYC and RPC2 containers, tries Slot 1 before Slot 2, and reconstructs the serialized Ren'Py AST.
 - **Game Detection**: Detect Ren'Py game directories and inspect generated version metadata before selecting a fallback Python runtime.
-- **Developer Console/Menu**: Enable the developer console (SHIFT+O) and developer menu (SHIFT+D).
-- **Quick Save/Load**: Enable F5/F9 quick save and load hotkeys.
+- **Developer Console/Menu**: Enable developer mode, including the developer console (SHIFT+O) and developer menu (SHIFT+D).
+- **Quick Save/Load**: Enable F5/F9 quick save and load hotkeys without assuming a particular `config.underlay` layout.
 - **Skip Unseen Content**: Force-enable skipping of unseen text.
-- **Extended Rollback**: Enable rollback using the mouse wheel.
+- **Extended Rollback**: Extend the rollback limit and preserve existing game key bindings; add mouse-wheel-up rollback and mouse-wheel-down dialogue dismissal.
+- **TL Language Selector**: Add an independent F6 language menu that lists existing subdirectories under `game/tl/` without editing the game's `screens.rpy` or `game_menu`.
 - **Controlled Source Cleanup**: Remove eligible RPA, RPYC, and RPYMC source files only after their respective processing steps succeed.
 - **Output Protection**: Existing `.rpy` files are not overwritten; failed staged outputs are discarded and original `.rpyc` files are retained.
 
@@ -44,7 +45,7 @@ Build all supported Go platforms:
 bash ./build.sh
 ```
 
-The build script generates the following Go binaries:
+The current build script generates these Go binaries:
 
 | Operating System | Architecture | Output |
 |---|---|---|
@@ -72,7 +73,7 @@ The personal workflow runs on pushes to `gofix_2` and through manual dispatch.
 
 The Windows x64 workflow builds the standalone decoder with a pinned `rpycdec` revision and PyInstaller version. Other platforms currently retain the game-Python/unrpyc fallback and do not yet have a matching standalone RPYC executable.
 
-The Windows workflow also tests the 17 RPYC files under `未能解/`. It writes per-file results to `rpycdec-sample-test.txt`. A separate native Windows job runs the Go test suite with the downloaded sidecar and exercises the real `script.rpyc` sample through the Go runner. The overall Actions run fails if sample validation or the Windows integration job fails.
+The Windows workflow tests the 17 RPYC files under `未能解/`. A separate native Windows job runs the Go test suite with the downloaded sidecar and exercises the real `script.rpyc` sample through the Go runner. The overall Actions run fails if sample validation or the Windows integration job fails.
 
 Actions artifacts are retained for 30 days. This workflow does not create GitHub Releases, tags, or release assets. Successful cross-compilation does not replace runtime testing on each target operating system.
 
@@ -96,14 +97,28 @@ The interactive menu provides the following operations:
 
 1. Extract RPA archives.
 2. Decompile RPYC scripts and RPYMC compiled modules.
-3. Enable the developer console and menu.
-4. Enable quick save/load.
-5. Enable skipping unseen content.
-6. Enable extended rollback.
-7. Apply patch options 3–6.
-8. Extract, decompile, and apply all patch options.
+3. Extract RPA archives, then decompile RPYC/RPYMC files (1+2 only).
+4. Perform all processing operations and apply all convenience patches (1, 2, and 6-9).
+5. Apply all convenience patches (6-9).
+6. Enable developer mode (SHIFT+O console and SHIFT+D developer menu).
+7. Enable F5/F9 quick save/load hotkeys.
+8. Enable skipping unseen content.
+9. Extend rollback and enable mouse-wheel dialogue controls.
+10. Install the optional F6 TL language selector.
+
+Option 3 does not change game convenience settings. Option 4 performs extraction, decompilation, and options 6-9. Option 5 only applies options 6-9. Option 10 is separate and is not included in options 4 or 5.
 
 Source cleanup is disabled in interactive mode for safety.
+
+### TL language selector
+
+Choose option 10 to create `game/unren-language.rpy`. The patch does not rewrite `screens.rpy`, replace the game's `preferences` screen, or edit `game_menu`.
+
+During gameplay, press **F6** to open the independent language menu. It scans `config.gamedir/tl/` and lists its existing direct subdirectories. Choosing **Original Text** switches back to the game's default language; choosing a folder uses its name as the Ren'Py language identifier. The helper also attempts to register scanned folder names with the game's script translator for compatibility with games whose translator language set was not populated as expected.
+
+The selector does not create translations or translate any text. A language folder must already exist under `game/tl/` and contain usable Ren'Py translation files for the language to have an effect. The game must be restarted after adding or changing translation files so Ren'Py can load them.
+
+The menu is installed as an overlay screen and opened with F6. A game that suppresses overlay screens in a particular context may not respond to F6 in that context; the original preferences screen remains untouched.
 
 ### Command-line mode
 
@@ -117,13 +132,13 @@ Source cleanup is disabled in interactive mode for safety.
 # Extract RPA archives and decompile RPYC scripts.
 ./unren-go -e -d /path/to/game
 
-# Extract, decompile, and apply all patches.
+# Extract, decompile, and apply all four convenience patches.
 ./unren-go --all /path/to/game
 
-# Enable selected patch options.
+# Enable selected convenience patches.
 ./unren-go --console --skip /path/to/game
 
-# Perform all operations and remove eligible source files.
+# Perform all command-line operations and remove eligible source files.
 ./unren-go --all --clean /path/to/game
 ```
 
@@ -133,14 +148,16 @@ Source cleanup is disabled in interactive mode for safety.
 |---|---|---|
 | `--extract` | `-e` | Extract RPA archives. |
 | `--decompile` | `-d` | Decompile `.rpyc` and `.rpymc` files. |
-| `--all` | `-a` | Extract RPA archives, decompile RPYC scripts, and apply all patches. |
+| `--all` | `-a` | Extract RPA archives, decompile RPYC scripts, and apply the four convenience patches. |
 | `--clean` | `-c` | Remove eligible `.rpa`, `.rpyc`, and `.rpymc` sources after successful processing. |
-| `--console` | | Enable the developer console and menu. |
-| `--quicksave` | | Enable quick save/load. |
+| `--console` | | Enable developer mode and its console/menu. |
+| `--quicksave` | | Enable F5/F9 quick save/load. |
 | `--skip` | | Force-enable skipping unseen content. |
-| `--rollback` | | Enable extended rollback. |
+| `--rollback` | | Enable extended rollback controls. |
 | `--help` | `-h` | Show help and usage. |
 | `--version` | `-v` | Show version information. |
+
+The F6 language selector is currently an interactive-menu operation and is not part of `--all`.
 
 `--clean` must be used together with `--extract`, `--decompile`, or `--all`. It does not start an extraction or decompilation operation by itself; invalid combinations are rejected before game detection.
 
@@ -213,11 +230,11 @@ The embedded Python scripts are extracted into a private temporary directory cre
 The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It performs:
 
 1. A Windows x64 standalone `rpycdec` build and CLI smoke tests.
-2. Per-file decompilation attempts against the exact pinned set of 17 Ren'Py 7.8.2 RPYC samples.
+2. Per-file decompilation attempts against the pinned set of 17 Ren'Py 7.8.2 RPYC samples.
 3. Native Windows Go tests, including an integration test that invokes the real portable decoder through the Go runner.
 4. Go tests and Python regression tests on Linux.
-5. Cross-platform Go builds for nine targets.
-6. Artifact upload, including the portable decoder, main Go binaries, license notices, and sample report.
+5. Cross-platform Go builds for the configured targets.
+6. Artifact upload, including the portable decoder, main Go binaries, license notices, and the sample report.
 7. A final validation job that fails the workflow if any sample fails or the Windows integration job does not pass.
 
 The sample report records the result for each file. See [docs/RPYC_ENGINE.md](docs/RPYC_ENGINE.md) for backend details and test behavior.

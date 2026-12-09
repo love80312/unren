@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/unren/unren-go/files"
 )
 
 func TestEnableConsoleBacksUpExistingFileAndIsIdempotent(t *testing.T) {
@@ -32,11 +34,13 @@ func TestEnableConsoleBacksUpExistingFileAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(generated), "config.console = True") {
-		t.Fatalf("expected generated console patch, got: %s", generated)
+	if !strings.Contains(string(generated), "config.developer = True") {
+		t.Fatalf("expected generated developer patch, got: %s", generated)
+	}
+	if strings.Contains(string(generated), "config.console = True") {
+		t.Fatal("config.console is redundant when config.developer is True")
 	}
 
-	// Running the same patch again must be harmless and keep the first backup.
 	if err := p.EnableConsole(); err != nil {
 		t.Fatalf("second EnableConsole call should be idempotent: %v", err)
 	}
@@ -83,6 +87,94 @@ func TestEnableConsoleDoesNotOverwriteUserModifiedPatch(t *testing.T) {
 	}
 	if string(backup) != string(original) {
 		t.Fatalf("original backup changed: got %q", backup)
+	}
+}
+
+func TestEnableLanguageSelectorWritesStandaloneScreenIdempotently(t *testing.T) {
+	gameDir := t.TempDir()
+	p := New(gameDir, nil)
+	if err := p.EnableLanguageSelector(); err != nil {
+		t.Fatalf("EnableLanguageSelector failed: %v", err)
+	}
+
+	path := filepath.Join(gameDir, "unren-language.rpy")
+	generated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(generated)
+	for _, required := range []string{
+		"config.gamedir",
+		"os.listdir(language_root)",
+		"_unren_tl_language_directories",
+		"renpy.game.script.translator",
+		"config.overlay_screens.append(\"unren_language_hotkey\")",
+		"key \"K_F6\" action Show(\"unren_language_menu\")",
+		"Language(None)",
+		"Language(language)",
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("language selector is missing %q", required)
+		}
+	}
+
+	if err := p.EnableLanguageSelector(); err != nil {
+		t.Fatalf("second EnableLanguageSelector call should be idempotent: %v", err)
+	}
+}
+
+func TestEnableQuickSaveDoesNotDependOnFirstUnderlayElement(t *testing.T) {
+	gameDir := t.TempDir()
+	p := New(gameDir, nil)
+	if err := p.EnableQuickSave(); err != nil {
+		t.Fatalf("EnableQuickSave failed: %v", err)
+	}
+	generated, err := os.ReadFile(filepath.Join(gameDir, "unren-quick.rpy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(generated)
+	if strings.Contains(content, "config.underlay[0]") {
+		t.Fatal("quick save patch must not assume underlay[0] is a Keymap")
+	}
+	if !strings.Contains(content, `key "K_F5" action QuickSave()`) || !strings.Contains(content, `key "K_F9" action QuickLoad()`) {
+		t.Fatalf("quick save patch does not bind F5/F9: %s", content)
+	}
+}
+
+func TestRollbackPatchPreservesExistingKeymapAndRollbackBlocks(t *testing.T) {
+	contentBytes, err := files.GetRPYContent("unren-rollback.rpy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(contentBytes)
+	if strings.Contains(content, "renpy.block_rollback =") || strings.Contains(content, "def unren_noblock") {
+		t.Fatal("rollback patch must not remove game-defined rollback restrictions")
+	}
+	for _, required := range []string{
+		"config.keymap.setdefault('rollback', [])",
+		"'anyrepeat_K_PAGEUP'",
+		"'mousedown_4'",
+		"config.keymap.setdefault('dismiss', [])",
+		"'mousedown_5'",
+		"renpy.config.rollback_length = 256",
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("rollback patch is missing %q", required)
+		}
+	}
+}
+
+func TestPatchFilesIncludesLanguageSelector(t *testing.T) {
+	found := false
+	for _, name := range PatchFiles() {
+		if name == "unren-language.rpy" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("PatchFiles must include unren-language.rpy so RemoveAll can remove it")
 	}
 }
 

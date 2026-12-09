@@ -46,12 +46,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "\n動作：")
 		fmt.Fprintln(os.Stderr, "  -e, --extract    解包 RPA 壓縮檔")
 		fmt.Fprintln(os.Stderr, "  -d, --decompile  反編譯 RPYC／RPYMC 檔案")
-		fmt.Fprintln(os.Stderr, "  -a, --all        執行所有動作（解包、反編譯、套用所有修補）")
+		fmt.Fprintln(os.Stderr, "  -a, --all        執行全部作業（解包、反編譯、套用便利功能）")
 		fmt.Fprintln(os.Stderr, "\n修補項目：")
 		fmt.Fprintln(os.Stderr, "  --console        啟用開發者主控台（SHIFT+O）與選單（SHIFT+D）")
 		fmt.Fprintln(os.Stderr, "  --quicksave      啟用快速存檔（F5）與快速讀檔（F9）")
 		fmt.Fprintln(os.Stderr, "  --skip           強制啟用略過未讀內容")
-		fmt.Fprintln(os.Stderr, "  --rollback       強制啟用回滾功能（滾輪）")
+		fmt.Fprintln(os.Stderr, "  --rollback       啟用回滾與滾輪對話操作")
 		fmt.Fprintln(os.Stderr, "\n進階：")
 		fmt.Fprintln(os.Stderr, "  --clean          成功解包／反編譯後刪除已成功處理的原始檔案")
 		fmt.Fprintln(os.Stderr, "\n範例：")
@@ -65,9 +65,9 @@ func main() {
 	flag.BoolVar(&extract, "e", false, "解包 RPA（簡短）")
 	flag.BoolVar(&decompile, "decompile", false, "反編譯 RPYC／RPYMC")
 	flag.BoolVar(&decompile, "d", false, "反編譯 RPYC／RPYMC（簡短）")
-	flag.BoolVar(&all, "all", false, "執行所有動作")
-	flag.BoolVar(&all, "a", false, "執行所有動作（簡短）")
-	flag.BoolVar(&console, "console", false, "啟用主控台")
+	flag.BoolVar(&all, "all", false, "執行全部作業")
+	flag.BoolVar(&all, "a", false, "執行全部作業（簡短）")
+	flag.BoolVar(&console, "console", false, "啟用開發者模式")
 	flag.BoolVar(&quicksave, "quicksave", false, "啟用快速存檔")
 	flag.BoolVar(&skip, "skip", false, "啟用略過")
 	flag.BoolVar(&rollback, "rollback", false, "啟用回滾")
@@ -195,7 +195,7 @@ func main() {
 		printBanner()
 		printGameInfo(game)
 		printMenu()
-		option := readInput("請輸入 1-8（或其他任意鍵離開）：")
+		option := readInput("請輸入 1-10（或其他任意鍵離開）：")
 		if stdinEOF && option == "" {
 			return
 		}
@@ -210,17 +210,21 @@ func main() {
 		case "2":
 			operationOK = handleDecompileRPYC(game, false)
 		case "3":
-			operationOK = handleEnableConsole(game)
+			operationOK = handleExtractAndDecompile(game)
 		case "4":
-			operationOK = handleEnableQuickSave(game)
-		case "5":
-			operationOK = handleEnableSkip(game)
-		case "6":
-			operationOK = handleEnableRollback(game)
-		case "7":
-			operationOK = handleOptionsGroup1(game)
-		case "8":
 			operationOK = handleAllOptions(game, false)
+		case "5":
+			operationOK = handleOptionsGroup1(game)
+		case "6":
+			operationOK = handleEnableConsole(game)
+		case "7":
+			operationOK = handleEnableQuickSave(game)
+		case "8":
+			operationOK = handleEnableSkip(game)
+		case "9":
+			operationOK = handleEnableRollback(game)
+		case "10":
+			operationOK = handleEnableLanguageSelector(game)
 		default:
 			return
 		}
@@ -288,16 +292,17 @@ func printGameInfo(game *detector.GameInfo) {
 
 func printMenu() {
 	fmt.Println("  可用選項：")
-	fmt.Println("    1) 解包 RPA 檔案    （位於【game】資料夾）")
+	fmt.Println("    1) 解包 RPA 檔案          （位於【game】資料夾）")
 	fmt.Println("    2) 反編譯 RPYC／RPYMC 檔案（位於【game】資料夾）")
+	fmt.Println("    3) 解包 RPA + 反編譯 RPYC／RPYMC（選項 1+2）")
+	fmt.Println("    4) 通通做（解包、反編譯、全部便利功能）")
+	fmt.Println("    5) 全部便利功能（選項 6-9）")
 	fmt.Println()
-	fmt.Println("    3) 啟用主控台與開發者選單")
-	fmt.Println("    4) 啟用快速　存檔與快速讀檔")
-	fmt.Println("    5) 強制啟用　略過未讀內容")
-	fmt.Println("    6) 強制啟用　回滾功能（滾輪）")
-	fmt.Println()
-	fmt.Println("    7) 選項 3-6")
-	fmt.Println("    8) 選項 1-6")
+	fmt.Println("    6) 啟用開發者模式（主控台／開發者選單）")
+	fmt.Println("    7) 啟用快速存檔與快速讀檔（F5／F9）")
+	fmt.Println("    8) 強制啟用略過未讀內容")
+	fmt.Println("    9) 啟用回滾與滾輪操作")
+	fmt.Println("   10) 啟用 TL 語言切換器（F6）")
 	fmt.Println()
 }
 
@@ -460,8 +465,20 @@ func handleDecompileRPYC(game *detector.GameInfo, clean bool) bool {
 	return err == nil && failed == 0 && cleanupErrors == 0
 }
 
+func handleExtractAndDecompile(game *detector.GameInfo) bool {
+	ok := true
+	if !handleExtractRPA(game, false) {
+		ok = false
+	}
+	fmt.Println()
+	if !handleDecompileRPYC(game, false) {
+		ok = false
+	}
+	return ok
+}
+
 func handleEnableConsole(game *detector.GameInfo) bool {
-	fmt.Println("  建立開發者／主控台設定檔...")
+	fmt.Println("  建立開發者模式設定檔...")
 	p := patcher.New(game.GameDir, nil)
 	if err := p.EnableConsole(); err != nil {
 		fmt.Printf("    ! 失敗：%v\n", err)
@@ -497,13 +514,28 @@ func handleEnableSkip(game *detector.GameInfo) bool {
 }
 
 func handleEnableRollback(game *detector.GameInfo) bool {
-	fmt.Println("  建立回滾設定檔...")
+	fmt.Println("  建立回滾／滾輪設定檔...")
 	p := patcher.New(game.GameDir, nil)
 	if err := p.EnableRollback(); err != nil {
 		fmt.Printf("    ! 失敗：%v\n", err)
 		return false
 	}
-	fmt.Println("    + 現在可使用滾輪進行回滾")
+	fmt.Println("    + 滾輪向上：回滾對話")
+	fmt.Println("    + 滾輪向下：推進／繼續對話")
+	fmt.Println("    + PageUp：回滾對話")
+	return true
+}
+
+func handleEnableLanguageSelector(game *detector.GameInfo) bool {
+	fmt.Println("  建立 TL 語言切換器...")
+	p := patcher.New(game.GameDir, nil)
+	if err := p.EnableLanguageSelector(); err != nil {
+		fmt.Printf("    ! 失敗：%v\n", err)
+		return false
+	}
+	fmt.Println("    + 遊戲中按 F6 開啟語言選單")
+	fmt.Println("    + 自動列出 game/tl/ 內現有的語言資料夾")
+	fmt.Println("    + 不修改原本的 screens.rpy 或 game_menu")
 	return true
 }
 

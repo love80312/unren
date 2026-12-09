@@ -13,9 +13,9 @@ import (
 
 // Config holds configuration for the patcher.
 type Config struct {
-	// QuickSaveKey is the Ren'Py key constant for quick save (default: K_F5)
+	// QuickSaveKey is retained for compatibility with existing callers.
 	QuickSaveKey string
-	// QuickLoadKey is the Ren'Py key constant for quick load (default: K_F9)
+	// QuickLoadKey is retained for compatibility with existing callers.
 	QuickLoadKey string
 }
 
@@ -44,17 +44,17 @@ func New(gameDir string, config *Config) *Patcher {
 	}
 }
 
-// EnableConsole creates unren-dev.rpy to enable developer console and menu.
-// Console: SHIFT+O | Dev Menu: SHIFT+D
+// EnableConsole creates unren-dev.rpy to enable developer mode,
+// the developer menu, and the developer console.
 func (p *Patcher) EnableConsole() error {
 	content, err := files.GetRPYContent(files.RPYFiles.Dev)
 	if err != nil {
-		return fmt.Errorf("無法載入開發者主控台範本：%w", err)
+		return fmt.Errorf("無法載入開發者模式範本：%w", err)
 	}
 	return p.writeFile("unren-dev.rpy", content)
 }
 
-// EnableQuickSave creates unren-quick.rpy to enable quick save/load hotkeys.
+// EnableQuickSave creates unren-quick.rpy to add F5/F9 quick-save keys.
 func (p *Patcher) EnableQuickSave() error {
 	data := files.QuickSaveConfig{
 		QuickSaveKey: p.config.QuickSaveKey,
@@ -65,7 +65,6 @@ func (p *Patcher) EnableQuickSave() error {
 	if err != nil {
 		return fmt.Errorf("無法處理快速存檔範本：%w", err)
 	}
-
 	return p.writeFile("unren-quick.rpy", content)
 }
 
@@ -78,7 +77,8 @@ func (p *Patcher) EnableSkip() error {
 	return p.writeFile("unren-skip.rpy", content)
 }
 
-// EnableRollback creates unren-rollback.rpy to enable infinite rollback.
+// EnableRollback creates unren-rollback.rpy to extend rollback controls.
+// It preserves the game's existing rollback restrictions and key bindings.
 func (p *Patcher) EnableRollback() error {
 	content, err := files.GetRPYContent(files.RPYFiles.Rollback)
 	if err != nil {
@@ -87,10 +87,21 @@ func (p *Patcher) EnableRollback() error {
 	return p.writeFile("unren-rollback.rpy", content)
 }
 
-// EnableAll enables all patching features (console, quick save, skip, rollback).
+// EnableLanguageSelector creates a standalone F6 language selector.
+// The generated script discovers existing subdirectories under game/tl at runtime.
+func (p *Patcher) EnableLanguageSelector() error {
+	content, err := files.GetRPYContent("unren-language.rpy")
+	if err != nil {
+		return fmt.Errorf("無法載入 TL 語言切換器範本：%w", err)
+	}
+	return p.writeFile("unren-language.rpy", content)
+}
+
+// EnableAll enables the four standard convenience patches.
+// The optional language selector is intentionally kept separate.
 func (p *Patcher) EnableAll() error {
 	if err := p.EnableConsole(); err != nil {
-		return fmt.Errorf("開發者主控台：%w", err)
+		return fmt.Errorf("開發者模式：%w", err)
 	}
 	if err := p.EnableQuickSave(); err != nil {
 		return fmt.Errorf("快速存檔：%w", err)
@@ -104,13 +115,14 @@ func (p *Patcher) EnableAll() error {
 	return nil
 }
 
-// PatchFiles returns the list of all patch file names.
+// PatchFiles returns the list of all patch file names managed by UnRen.
 func PatchFiles() []string {
 	return []string{
 		"unren-dev.rpy",
 		"unren-quick.rpy",
 		"unren-skip.rpy",
 		"unren-rollback.rpy",
+		"unren-language.rpy",
 	}
 }
 
@@ -227,7 +239,7 @@ func writeBackupExclusive(path string, content []byte, mode os.FileMode) (retErr
 	return nil
 }
 
-func writeFileAtomic(path string, content []byte, mode os.FileMode) (retErr error) {
+func writeFileAtomic(path string, content []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	temp, err := os.CreateTemp(dir, ".unren-*.tmp")
 	if err != nil {
