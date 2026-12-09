@@ -45,7 +45,19 @@ def _run_core(core_path, args):
         sys.stdout.flush()
     except Exception:
         pass
-    command = [sys.executable, "-O", core_path] + list(args)
+
+    # Do not rely on the embedded interpreter to add the script directory to
+    # sys.path. Launch through a tiny Python 2.7/3-compatible bootstrap that
+    # explicitly inserts the directory before executing the upstream core.
+    bootstrap = (
+        "import os, runpy, sys\n"
+        "core_path = sys.argv[1]\n"
+        "script_dir = os.path.dirname(os.path.abspath(core_path))\n"
+        "sys.path.insert(0, script_dir)\n"
+        "sys.argv = [core_path] + sys.argv[2:]\n"
+        "runpy.run_path(core_path, run_name='__main__')\n"
+    )
+    command = [sys.executable, "-O", "-c", bootstrap, core_path] + list(args)
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -69,9 +81,33 @@ def _remove_partial_output(path, existed_before):
             pass
 
 
+def _normalise_path(path):
+    """Return a comparison form that works with relative and case-folded paths."""
+    if not path:
+        path = os.getcwd()
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _ensure_script_dir_on_path(script_dir):
+    """Make sibling modules importable even when embedded Python omits script_dir."""
+    script_dir = os.path.abspath(script_dir)
+    expected = _normalise_path(script_dir)
+
+    for item in sys.path:
+        if _normalise_path(item) == expected:
+            return False
+
+    # Some embedded Ren'Py interpreters construct sys.path from their own
+    # runtime configuration and omit the directory containing the invoked
+    # script. Insert it before importing the bundled decompiler modules.
+    sys.path.insert(0, script_dir)
+    return True
+
 
 def _check_decompiler_imports(script_dir):
     """Fail early with the active module path if the bundled package is unusable."""
+    script_dir = os.path.abspath(script_dir)
+    added_script_dir = _ensure_script_dir_on_path(script_dir)
     try:
         import decompiler
         from decompiler import astdump, translate
@@ -82,6 +118,11 @@ def _check_decompiler_imports(script_dir):
         # Keep references alive until the bootstrap check has completed.
         _ = (decompiler, astdump, translate, pickle_safe_loads,
              pickle_safe_dumps, pickle_loads, deobfuscate)
+        if added_script_dir:
+            sys.stderr.write(
+                "UnRen: added launcher directory to Python module search path: %s\n"
+                % script_dir
+            )
         return True
     except Exception as error:
         package_dir = os.path.join(script_dir, "decompiler")
@@ -95,6 +136,7 @@ def _check_decompiler_imports(script_dir):
         for item in sys.path:
             sys.stderr.write("  %s\n" % item)
         return False
+
 
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
