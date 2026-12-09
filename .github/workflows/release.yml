@@ -60,17 +60,19 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          python scripts/test_rpycdec_samples.py dist/rpycdec-windows-x64.exe --report dist/rpycdec-sample-test.txt
+          python scripts/test_rpycdec_samples.py dist/rpycdec-windows-x64.exe
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "One or more RPYC samples were not decoded; see dist/rpycdec-sample-test.txt."
+            Write-Host "One or more RPYC samples were not decoded; review the per-file results above."
           }
           exit $LASTEXITCODE
 
-      - name: Upload portable decoder and sample report
+      - name: Upload portable decoder only
         uses: actions/upload-artifact@v7
         with:
           name: rpycdec-windows-x64
-          path: dist/
+          path: |
+            dist/rpycdec-windows-x64.exe
+            dist/THIRD_PARTY_LICENSES.md
           if-no-files-found: error
           retention-days: 30
 
@@ -154,6 +156,6 @@ jobs:
         run: |
           echo "RPYC sample test result: ${SAMPLE_TEST_RESULT:-missing}"
           if [ "$SAMPLE_TEST_RESULT" != "success" ]; then
-            echo "One or more supplied Ren'Py 7.8.2 RPYC samples failed. See rpycdec-sample-test.txt in the Actions artifact." >&2
+            echo "One or more supplied Ren'Py 7.8.2 RPYC samples failed. Review the per-file results in the decoder job log." >&2
             exit 1
           fi
