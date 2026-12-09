@@ -114,10 +114,14 @@ func TestEnableLanguageSelectorWritesStandaloneScreenIdempotently(t *testing.T) 
 		"entry in known_languages",
 		"config.overlay_screens.append(\"unren_language_hotkey\")",
 		"key \"K_F6\" action Show(\"unren_language_menu\")",
-		"textbutton \"Language (F6)\" action Show(\"unren_language_menu\")",
+		"transform unren_language_button_expand",
+		"ease 0.16 xsize 178",
+		"SetScreenVariable(\"_unren_language_hovered\", True)",
+		"text \"Language (F6)\"",
 		"Language(None)",
 		"Language(language)",
 	} {
+
 		if !strings.Contains(content, required) {
 			t.Errorf("language selector is missing %q", required)
 		}
@@ -180,6 +184,143 @@ func TestPatchFilesIncludesLanguageSelector(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("PatchFiles must include unren-language.rpy so RemoveAll can remove it")
+	}
+	found = false
+	for _, name := range PatchFiles() {
+		if name == "unren-save-location.rpy" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("PatchFiles must include unren-save-location.rpy so RemoveAll can remove it")
+	}
+}
+
+func TestEnableGameLocalSavesCreatesGameSaveAndEarlyConfig(t *testing.T) {
+	gameDir := t.TempDir()
+	saveDir := filepath.Join(gameDir, "save")
+	if err := os.Mkdir(saveDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldSave := filepath.Join(saveDir, "existing-save.rpy")
+	if err := os.WriteFile(oldSave, []byte("keep existing save"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p := New(gameDir, nil)
+	if err := p.EnableGameLocalSaves(); err != nil {
+		t.Fatalf("EnableGameLocalSaves failed: %v", err)
+	}
+
+	info, err := os.Stat(saveDir)
+	if err != nil {
+		t.Fatalf("game/save directory was not created: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatal("game/save must be a directory")
+	}
+	entries, err := os.ReadDir(saveDir)
+	if err != nil {
+		t.Fatalf("could not inspect game/save after write probe: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "existing-save.rpy" {
+		t.Fatalf("existing save files must be preserved and write-probe files removed; entries=%v", entries)
+	}
+	oldContents, err := os.ReadFile(oldSave)
+	if err != nil || string(oldContents) != "keep existing save" {
+		t.Fatalf("existing save was changed: contents=%q err=%v", oldContents, err)
+	}
+
+	patchPath := filepath.Join(gameDir, "unren-save-location.rpy")
+	generated, err := os.ReadFile(patchPath)
+	if err != nil {
+		t.Fatalf("save-location patch was not created: %v", err)
+	}
+	content := string(generated)
+	for _, required := range []string{
+		"python early:",
+		"config.savedir = _unren_save_os.path.join(config.gamedir, \"save\")",
+		"getattr(renpy, \"mobile\", False)",
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("save-location patch is missing %q", required)
+		}
+	}
+
+	if err := p.EnableGameLocalSaves(); err != nil {
+		t.Fatalf("second EnableGameLocalSaves call should be idempotent: %v", err)
+	}
+}
+
+func TestRemoveAllPreservesGameLocalSaveData(t *testing.T) {
+	gameDir := t.TempDir()
+	saveDir := filepath.Join(gameDir, "save")
+	if err := os.Mkdir(saveDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	saveFile := filepath.Join(saveDir, "slot1.save")
+	original := []byte("player save data")
+	if err := os.WriteFile(saveFile, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(gameDir, nil)
+	if err := p.EnableGameLocalSaves(); err != nil {
+		t.Fatalf("EnableGameLocalSaves failed: %v", err)
+	}
+	if err := p.RemoveAll(); err != nil {
+		t.Fatalf("RemoveAll failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "unren-save-location.rpy")); !os.IsNotExist(err) {
+		t.Fatal("RemoveAll should remove the save-location patch")
+	}
+	actual, err := os.ReadFile(saveFile)
+	if err != nil {
+		t.Fatalf("RemoveAll must preserve game/save data: %v", err)
+	}
+	if string(actual) != string(original) {
+		t.Fatalf("save data changed: got %q, want %q", actual, original)
+	}
+}
+
+func TestEnableGameLocalSavesRejectsNonDirectorySavePath(t *testing.T) {
+	gameDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(gameDir, "save"), []byte("not a directory"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p := New(gameDir, nil)
+	if err := p.EnableGameLocalSaves(); err == nil {
+		t.Fatal("expected a file at game/save to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "unren-save-location.rpy")); !os.IsNotExist(err) {
+		t.Fatal("save-location patch must not be installed when game/save is invalid")
+	}
+}
+
+func TestEnableGameLocalSavesRejectsSymlinkSaveDirectory(t *testing.T) {
+	gameDir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideSave := filepath.Join(outsideDir, "external-save")
+	if err := os.Mkdir(outsideSave, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSave, filepath.Join(gameDir, "save")); err != nil {
+		t.Skipf("symlink creation is unavailable on this platform: %v", err)
+	}
+
+	p := New(gameDir, nil)
+	if err := p.EnableGameLocalSaves(); err == nil {
+		t.Fatal("expected a symlink at game/save to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "unren-save-location.rpy")); !os.IsNotExist(err) {
+		t.Fatal("save-location patch must not be installed when game/save is a symlink")
+	}
+	entries, err := os.ReadDir(outsideSave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatal("external save directory must not be modified")
 	}
 }
 

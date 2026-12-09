@@ -97,8 +97,55 @@ func (p *Patcher) EnableLanguageSelector() error {
 	return p.writeFile("unren-language.rpy", content)
 }
 
+// EnableGameLocalSaves configures Ren'Py to store saves in game/save.
+// Existing saves in the operating-system data directory are left untouched.
+func (p *Patcher) EnableGameLocalSaves() error {
+	content, err := files.GetRPYContent("unren-save-location.rpy")
+	if err != nil {
+		return fmt.Errorf("無法載入遊戲內存檔位置範本：%w", err)
+	}
+
+	if p.gameDir == "" {
+		return fmt.Errorf("尚未設定遊戲目錄")
+	}
+
+	saveDir := filepath.Join(p.gameDir, "save")
+	info, err := os.Lstat(saveDir)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("存檔目錄是符號連結，為避免寫入其他位置而拒絕使用：%s", saveDir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("game/save 已存在，但不是資料夾：%s", saveDir)
+		}
+	} else if os.IsNotExist(err) {
+		if err := os.Mkdir(saveDir, 0755); err != nil {
+			return fmt.Errorf("無法建立遊戲內存檔資料夾 game/save：%w", err)
+		}
+	} else {
+		return fmt.Errorf("無法檢查遊戲內存檔資料夾：%w", err)
+	}
+
+	// Probe actual write access now, instead of installing a patch that will
+	// only fail later when the player attempts to save.
+	probe, err := os.CreateTemp(saveDir, ".unren-save-write-test-*")
+	if err != nil {
+		return fmt.Errorf("game/save 無法寫入；遊戲安裝目錄可能是唯讀位置：%w", err)
+	}
+	probePath := probe.Name()
+	if closeErr := probe.Close(); closeErr != nil {
+		_ = os.Remove(probePath)
+		return fmt.Errorf("無法完成 game/save 寫入權限測試：%w", closeErr)
+	}
+	if removeErr := os.Remove(probePath); removeErr != nil {
+		return fmt.Errorf("無法清除 game/save 權限測試檔 %s：%w", filepath.Base(probePath), removeErr)
+	}
+
+	return p.writeFile("unren-save-location.rpy", content)
+}
+
 // EnableAll enables the four standard convenience patches.
-// The optional language selector is intentionally kept separate.
+// The language selector and game-local save location remain separate opt-in patches.
 func (p *Patcher) EnableAll() error {
 	if err := p.EnableConsole(); err != nil {
 		return fmt.Errorf("開發者模式：%w", err)
@@ -123,6 +170,7 @@ func PatchFiles() []string {
 		"unren-skip.rpy",
 		"unren-rollback.rpy",
 		"unren-language.rpy",
+		"unren-save-location.rpy",
 	}
 }
 

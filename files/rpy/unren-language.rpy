@@ -1,5 +1,5 @@
 # UnRen TL Language Selector
-# The top-right button stays visible while game overlays are active.
+# Hover the compact top-right language tab to expand "Language (F6)".
 # Click it or press F6 to choose a language found in game/tl/.
 # The original preferences screen and game_menu are not modified.
 
@@ -31,17 +31,37 @@ init 999 python:
     if "unren_language_hotkey" not in config.overlay_screens:
         config.overlay_screens.append("unren_language_hotkey")
 
+transform unren_language_button_expand:
+    xsize 46
+    on hover:
+        ease 0.16 xsize 178
+    on idle:
+        ease 0.16 xsize 46
+
 screen unren_language_hotkey():
+    default _unren_language_hovered = False
+
     key "K_F6" action Show("unren_language_menu")
 
-    # Visible reminder and clickable entry point; switching is not F6-only.
-    frame:
+    button:
+        at unren_language_button_expand
         xalign 0.99
         yalign 0.04
-        background "#0009"
-        padding (10, 6)
+        padding (10, 7)
+        background "#00000099"
+        hover_background "#263A50DD"
+        hovered SetScreenVariable("_unren_language_hovered", True)
+        unhovered SetScreenVariable("_unren_language_hovered", False)
+        action Show("unren_language_menu")
 
-        textbutton "Language (F6)" action Show("unren_language_menu")
+        hbox:
+            spacing 7
+            xalign 0.5
+            yalign 0.5
+
+            text "語" size 18 color "#FFFFFF"
+            if _unren_language_hovered:
+                text "Language (F6)" size 16 color "#FFFFFF"
 
 screen unren_language_menu():
     modal True
@@ -59,7 +79,7 @@ screen unren_language_menu():
             spacing 12
 
             label "Select Language"
-            text "Click the Language (F6) button at the upper-right, or press F6."
+            text "Hover over the upper-right language tab or press F6 to open this menu."
             textbutton "Original Text" action [ Language(None), Hide("unren_language_menu") ]
 
             $ _unren_languages = _unren_tl_language_directories()

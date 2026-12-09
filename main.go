@@ -195,7 +195,7 @@ func main() {
 		printBanner()
 		printGameInfo(game)
 		printMenu()
-		option := readInput("請輸入 1-10（或其他任意鍵離開）：")
+		option := readInput("請輸入 1-11（或其他任意鍵離開）：")
 		if stdinEOF && option == "" {
 			return
 		}
@@ -225,6 +225,8 @@ func main() {
 			operationOK = handleEnableRollback(game)
 		case "10":
 			operationOK = handleEnableLanguageSelector(game)
+		case "11":
+			operationOK = handleEnableGameLocalSaves(game)
 		default:
 			return
 		}
@@ -302,7 +304,8 @@ func printMenu() {
 	fmt.Println("    7) 啟用快速存檔與快速讀檔（F5／F9）")
 	fmt.Println("    8) 強制啟用略過未讀內容")
 	fmt.Println("    9) 啟用回滾與滾輪操作")
-	fmt.Println("   10) 啟用 TL 語言切換器（F6）")
+	fmt.Println("   10) 啟用 TL 語言切換器（滑鼠移入展開／F6）")
+	fmt.Println("   11) 將存檔位置改為 GAME/save")
 	fmt.Println()
 }
 
@@ -536,6 +539,19 @@ func handleEnableLanguageSelector(game *detector.GameInfo) bool {
 	fmt.Println("    + 遊戲中按 F6 開啟語言選單")
 	fmt.Println("    + 自動列出 game/tl/ 內現有的語言資料夾")
 	fmt.Println("    + 不修改原本的 screens.rpy 或 game_menu")
+	return true
+}
+
+func handleEnableGameLocalSaves(game *detector.GameInfo) bool {
+	fmt.Println("  設定遊戲內存檔位置...")
+	p := patcher.New(game.GameDir, nil)
+	if err := p.EnableGameLocalSaves(); err != nil {
+		fmt.Printf("    ! 失敗：%v\n", err)
+		return false
+	}
+	fmt.Println("    + 存檔位置：game/save")
+	fmt.Println("    ! 原本 C 槽／AppData 的存檔不會自動搬移或刪除。")
+	fmt.Println("    ! 遊戲目錄必須有寫入權限；唯讀安裝位置可能無法存檔。")
 	return true
 }
 
