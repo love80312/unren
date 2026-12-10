@@ -81,10 +81,23 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir pyinstaller==6.22.3 "git+https://github.com/cnfatal/rpycdec.git@3be3068c4ff1c321027a90763bf3b2a7b2a738ac"
 
+      - name: Generate Windows rpycdec VERSIONINFO
+        if: matrix.goos == 'windows'
+        shell: bash
+        run: |
+          python scripts/generate_pyinstaller_version_info.py \
+            --source main.go \
+            --output build/rpycdec-version-info.txt \
+            --filename "${{ matrix.decoder_file }}"
+          test -s build/rpycdec-version-info.txt
+
       - name: Build standalone RPYC decoder
         shell: bash
         run: |
-          mkdir -p dist
+          version_args=()
+          if [[ "${{ matrix.goos }}" == "windows" ]]; then
+            version_args+=(--version-file build/rpycdec-version-info.txt)
+          fi
           python -m PyInstaller --clean --noconfirm --onefile --console \
             --name "${{ matrix.decoder_stem }}" \
             --distpath dist \
@@ -93,11 +106,23 @@ jobs:
             --collect-all rpycdec \
             --collect-all renpy \
             --collect-all store \
+            "${version_args[@]}" \
             engines/rpycdec_entry.py
           test -s "dist/${{ matrix.decoder_file }}"
           chmod +x "dist/${{ matrix.decoder_file }}" || true
           "./dist/${{ matrix.decoder_file }}" --help
           "./dist/${{ matrix.decoder_file }}" rpyc decompile --help
+
+      - name: Verify Windows rpycdec VERSIONINFO
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: |
+          $versionLine = Select-String -Path "main.go" -Pattern '^const version = "([^"]+)"' | Select-Object -First 1
+          if ($null -eq $versionLine) { throw "Could not read application version from main.go" }
+          $expectedVersion = $versionLine.Matches[0].Groups[1].Value + ".0"
+          & "$env:GITHUB_WORKSPACE/scripts/test_windows_rpycdec_version_info.ps1" `
+            -Path "dist/${{ matrix.decoder_file }}" `
+            -ExpectedVersion $expectedVersion
 
       - name: Validate all supplied RPYC samples
         shell: bash
@@ -180,10 +205,10 @@ jobs:
           executable files if the archive tool did not preserve executable
           permissions.
 
-          Windows UnRen-Go includes English and Traditional Chinese VERSIONINFO.
-          Explorer Properties > Details contains product name, file description,
-          company, file version, product version, original filename, copyright,
-          and comments.
+          On Windows, both unren-go and rpycdec include English and Traditional
+          Chinese VERSIONINFO. Explorer Properties > Details displays the
+          application and decoder product names, descriptions, versions,
+          original filenames, company, copyright, and comments.
           EOF
 
       - name: Upload this platform's paired ZIP artifact
