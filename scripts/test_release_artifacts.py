@@ -95,9 +95,21 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_windows_rpycdec_version_info_is_generated_and_verified(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("scripts/generate_pyinstaller_version_info.py", workflow)
-        self.assertIn("--version-file build/rpycdec-version-info.txt", workflow)
+        self.assertIn("--output build/rpycdec-version-info.txt", workflow)
+        self.assertIn(
+            "version_args+=(--version-file ../rpycdec-version-info.txt)",
+            workflow,
+        )
+        self.assertNotIn("--version-file build/rpycdec-version-info.txt", workflow)
         self.assertIn("scripts/test_windows_rpycdec_version_info.ps1", workflow)
         self.assertIn("Verify Windows rpycdec VERSIONINFO", workflow)
+
+        # PyInstaller resolves --version-file relative to --specpath. Verify
+        # that ../ from build/pyinstaller points to the generated build/ file.
+        spec_dir = ROOT / "build" / "pyinstaller"
+        generated_version_file = ROOT / "build" / "rpycdec-version-info.txt"
+        resolved_version_file = (spec_dir / ".." / "rpycdec-version-info.txt").resolve()
+        self.assertEqual(resolved_version_file, generated_version_file.resolve())
 
         generator = ROOT / "scripts/generate_pyinstaller_version_info.py"
         source = ROOT / "main.go"
