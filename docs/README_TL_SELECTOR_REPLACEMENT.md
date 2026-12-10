@@ -6,7 +6,11 @@
 
 Choose option 10 to create `game/unren-language.rpy`. The selector supports Ren'Py 7.x and 8.x only; Ren'Py 6.x is intentionally unsupported.
 
-For version detection, UnRen first reads the standard packaged `game/script_version.txt`, which Ren'Py's distribution process normally generates from the engine's `version_tuple` (without the build/commit component), such as `(7, 8, 2)` or `(8, 1, 3)`. If that file is absent, UnRen checks available `renpy/vc_version.py` build metadata. When both are present, they must agree. Missing, malformed, unsupported, or contradictory metadata causes the language-selector patch to be skipped. Python runtime directory names are not used to guess the supported major version.
+Version detection first reads the game's `game/script_version.txt`. If this file exists, is readable, contains a valid integer version tuple, and identifies Ren'Py 7.x or 8.x, UnRen adopts that result immediately. Other `vc_version.py` files and Python runtime directory names cannot override a valid `script_version.txt`. This avoids rejecting a valid game marker because an unrelated SDK/runtime copy contains stale or malformed metadata.
+
+Only when `game/script_version.txt` is absent does UnRen inspect available `renpy/vc_version.py` files. Conflicting valid fallback sources are rejected. A present but malformed, unreadable, or unsupported `script_version.txt` is a hard failure and is not silently replaced by a weaker source.
+
+Option 10 prints diagnostics showing the exact game directory and `script_version.txt` path checked, whether the file exists, the parsing result, the selected metadata source, and the reason for any failure. Runtime folder names and ordinary `.rpy` syntax are not used to guess the engine version.
 
 The language tab appears only in Ren'Py's main-menu context. Clicking it or pressing **F6** opens the language menu. After a new game is started or a save is loaded, Ren'Py changes its built-in `main_menu` state to `False`; the tab and F6 binding are then absent. Language switching is unavailable during story playback and from the in-game pause menu.
 

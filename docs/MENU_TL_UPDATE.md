@@ -2,16 +2,17 @@
 
 ## TL 語言切換器（選項 10）
 
-選項 10 會建立 `game/unren-language.rpy`。支援範圍為 Ren'Py 7.x、8.x；Ren'Py 6.x 不支援。版本偵測採用明確的發行中繼資料，不使用 Python 執行環境資料夾名稱猜測版本。
+選項 10 會建立 `game/unren-language.rpy`。支援範圍為 Ren'Py 7.x、8.x；Ren'Py 6.x 不支援。
 
-### 版本辨識順序
+### 版本辨識與優先順序
 
-1. 優先讀取遊戲發行包內的 `game/script_version.txt`。Ren'Py 打包程式在沒有自訂 `script_version.rpy`／`script_version.rpyc` 時，會將引擎 `version_tuple`（移除 commit 部分）寫入這個檔案，例如 `(7, 8, 2)` 或 `(8, 1, 3)`。
-2. 若發行包沒有 `game/script_version.txt`，再讀取可取得的 `renpy/vc_version.py` 建置中繼資料。
-3. 若兩種中繼資料同時存在，必須一致；格式錯誤、版本不支援或資料互相矛盾時，拒絕安裝語言切換器。
-4. 不以 `lib/py2-*`、`lib/py3-*` 或 `__pycache__` 等執行環境目錄推測語言切換功能的支援版本。
+1. 優先讀取遊戲實際的 `game/script_version.txt`。只要檔案存在、可讀取、內容是有效的整數版本元組，且主版號為 7 或 8，就直接採用這個版本。
+2. 已採用有效的 `script_version.txt` 後，不再讓其他 `vc_version.py` 或 runtime 目錄的資訊覆蓋它。`script_version.txt` 是 Ren'Py 發行程式為遊戲產生的版本標記，應以遊戲自己的標記為準。
+3. 只有在 `script_version.txt` 不存在時，才讀取可取得的 `renpy/vc_version.py`。多個有效備援來源若互相矛盾，拒絕猜測；無效的候選檔會記錄原因並略過。
+4. 若 `script_version.txt` 存在但格式錯誤、無法讀取或標示不支援的版本，會直接拒絕安裝，不使用其他檔案掩蓋問題。
+5. 不使用 `lib/py2-*`、`lib/py3-*`、`__pycache__` 或一般 `.rpy` 語法推測語言切換器的支援版本。
 
-`script_version.txt` 是 Ren'Py 發行包常見的引擎版本標記；`vc_version.py` 是引擎／SDK 建置資訊，不保證每個遊戲發行包都附帶。因此不可只依賴 `vc_version.py`。
+選項 10 會輸出版本偵測診斷，包括實際檢查的 `game` 路徑、`script_version.txt` 是否存在、讀取／解析結果、採用來源，以及失敗原因。
 
 ### 使用方式與限制
 

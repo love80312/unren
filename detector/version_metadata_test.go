@@ -3,6 +3,7 @@ package detector
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -16,25 +17,68 @@ func writeVersionFixture(t *testing.T, path, content string) {
 	}
 }
 
-func TestExplicitRenPyVersionUsesPackagedScriptVersionTxt(t *testing.T) {
+func TestExplicitRenPyVersionUsesScriptVersionAsAuthoritativeSource(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		content string
 		want    int
 	}{
-		{name: "RenPy7", content: "(7, 8, 2)", want: 7},
+		{name: "RenPy7", content: "(7, 8, 2)\n", want: 7},
 		{name: "RenPy8", content: "(8, 0, 3)", want: 8},
+		{name: "extra tuple component and trailing comma", content: "(8, 1, 3, 24010101,)\r\n", want: 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			gameDir := filepath.Join(root, "game")
 			writeVersionFixture(t, filepath.Join(gameDir, "script_version.txt"), tc.content)
 
-			got := ExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: gameDir})
-			if got != tc.want {
-				t.Fatalf("ExplicitRenPyVersion() = %d, want %d", got, tc.want)
+			// Deliberately contradictory and malformed secondary metadata must
+			// not override a valid script_version.txt.
+			writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '6.99.12'\n")
+			writeVersionFixture(t, filepath.Join(root, "lib", "py3-windows-x86_64", "renpy", "vc_version.py"), "not a version file\n")
+
+			detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: gameDir})
+			if detection.Major != tc.want {
+				t.Fatalf("DetectExplicitRenPyVersion().Major = %d, want %d; diagnostics: %v", detection.Major, tc.want, detection.Diagnostics)
+			}
+			if detection.Source != filepath.Join(gameDir, "script_version.txt") {
+				t.Fatalf("source = %q, want script_version.txt", detection.Source)
+			}
+			if !strings.Contains(strings.Join(detection.Diagnostics, "\n"), "不再讓 vc_version.py 覆蓋") {
+				t.Fatalf("expected authoritative-source diagnostic, got: %v", detection.Diagnostics)
 			}
 		})
+	}
+}
+
+func TestExplicitRenPyVersionReportsMalformedScriptVersionAndDoesNotFallback(t *testing.T) {
+	root := t.TempDir()
+	gameDir := filepath.Join(root, "game")
+	writeVersionFixture(t, filepath.Join(gameDir, "script_version.txt"), "Ren'Py 7.8.2")
+	writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '7.8.2.24090902'\n")
+
+	detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: gameDir})
+	if detection.Major != 0 {
+		t.Fatalf("malformed primary metadata must fail closed, got %d", detection.Major)
+	}
+	joined := strings.Join(detection.Diagnostics, "\n")
+	if !strings.Contains(joined, "格式不符") || !strings.Contains(joined, "不使用其他檔案猜測") {
+		t.Fatalf("missing useful diagnostics: %v", detection.Diagnostics)
+	}
+}
+
+func TestExplicitRenPyVersionRejectsUnsupportedScriptVersionWithoutFallback(t *testing.T) {
+	root := t.TempDir()
+	gameDir := filepath.Join(root, "game")
+	writeVersionFixture(t, filepath.Join(gameDir, "script_version.txt"), "(6, 99, 12)")
+	writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '7.8.2.24090902'\n")
+
+	detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: gameDir})
+	if detection.Major != 0 {
+		t.Fatalf("Ren'Py 6 script_version must not fall back to Ren'Py 7 vc metadata, got %d", detection.Major)
+	}
+	if !strings.Contains(strings.Join(detection.Diagnostics, "\n"), "僅支援 7.x／8.x") {
+		t.Fatalf("missing unsupported-version diagnostic: %v", detection.Diagnostics)
 	}
 }
 
@@ -42,78 +86,70 @@ func TestExplicitRenPyVersionFallsBackToVCVersionWhenScriptVersionIsAbsent(t *te
 	root := t.TempDir()
 	writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '7.8.2.24090902'\n")
 
-	got := ExplicitRenPyVersion(&GameInfo{RootDir: root})
-	if got != 7 {
-		t.Fatalf("ExplicitRenPyVersion() = %d, want 7", got)
+	detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root})
+	if detection.Major != 7 {
+		t.Fatalf("DetectExplicitRenPyVersion().Major = %d, want 7; diagnostics: %v", detection.Major, detection.Diagnostics)
+	}
+	if detection.Source != filepath.Join(root, "renpy", "vc_version.py") {
+		t.Fatalf("unexpected fallback source: %q", detection.Source)
 	}
 }
 
-func TestExplicitRenPyVersionCrossChecksBothMetadataSources(t *testing.T) {
-	t.Run("matching", func(t *testing.T) {
-		root := t.TempDir()
-		gameDir := filepath.Join(root, "game")
-		writeVersionFixture(t, filepath.Join(gameDir, "script_version.txt"), "(8, 1, 3)")
-		writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '8.1.3.24010101'\n")
+func TestExplicitRenPyVersionIgnoresMalformedVCWhenAnotherVCIsValid(t *testing.T) {
+	root := t.TempDir()
+	lib := filepath.Join(root, "lib")
+	writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '8.1.3.24010101'\n")
+	writeVersionFixture(t, filepath.Join(lib, "py3-windows-x86_64", "renpy", "vc_version.py"), "unrecognized metadata\n")
 
-		got := ExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: gameDir})
-		if got != 8 {
-			t.Fatalf("matching metadata should resolve Ren'Py 8, got %d", got)
-		}
-	})
-
-	t.Run("conflicting", func(t *testing.T) {
-		root := t.TempDir()
-		gameDir := filepath.Join(root, "game")
-		writeVersionFixture(t, filepath.Join(gameDir, "script_version.txt"), "(7, 8, 2)")
-		writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '8.1.3.24010101'\n")
-
-		if got := ExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: gameDir}); got != 0 {
-			t.Fatalf("conflicting metadata must be rejected, got %d", got)
-		}
-	})
-}
-
-func TestExplicitRenPyVersionRejectsUnsupportedOrMalformedScriptVersion(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		content string
-	}{
-		{name: "RenPy6", content: "(6, 99, 12)"},
-		{name: "malformed", content: "Ren'Py 7.8.2"},
-		{name: "empty", content: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			gameDir := filepath.Join(root, "game")
-			writeVersionFixture(t, filepath.Join(gameDir, "script_version.txt"), tc.content)
-
-			if got := ExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: gameDir}); got != 0 {
-				t.Fatalf("unsupported or malformed metadata must be rejected, got %d", got)
-			}
-		})
+	detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root, HasLib: true, LibDir: lib})
+	if detection.Major != 8 {
+		t.Fatalf("valid VC metadata should be accepted despite unrelated malformed candidate, got %d; diagnostics: %v", detection.Major, detection.Diagnostics)
 	}
 }
 
-func TestExplicitRenPyVersionRejectsRuntimeOnlyGuess(t *testing.T) {
+func TestExplicitRenPyVersionRejectsConflictingValidVCMetadata(t *testing.T) {
+	root := t.TempDir()
+	lib := filepath.Join(root, "lib")
+	writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '7.8.2.24010101'\n")
+	writeVersionFixture(t, filepath.Join(lib, "renpy", "vc_version.py"), "version = '8.1.3.24010101'\n")
+
+	detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root, HasLib: true, LibDir: lib})
+	if detection.Major != 0 {
+		t.Fatalf("conflicting fallback metadata must be rejected, got %d", detection.Major)
+	}
+	if !strings.Contains(strings.Join(detection.Diagnostics, "\n"), "互相矛盾") {
+		t.Fatalf("missing conflict diagnostic: %v", detection.Diagnostics)
+	}
+}
+
+func TestExplicitRenPyVersionDoesNotGuessFromRuntimeDirectories(t *testing.T) {
 	root := t.TempDir()
 	lib := filepath.Join(root, "lib")
 	if err := os.MkdirAll(filepath.Join(lib, "py3-windows-x86_64"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
-	got := ExplicitRenPyVersion(&GameInfo{RootDir: root, HasLib: true, LibDir: lib})
-	if got != 0 {
-		t.Fatalf("runtime-folder heuristics must not count as explicit metadata; got %d", got)
+	detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root, HasLib: true, LibDir: lib})
+	if detection.Major != 0 {
+		t.Fatalf("runtime-folder heuristics must not count as explicit metadata; got %d", detection.Major)
+	}
+	if !strings.Contains(strings.Join(detection.Diagnostics, "\n"), "找不到可用的明確版本中繼資料") {
+		t.Fatalf("missing no-metadata diagnostic: %v", detection.Diagnostics)
 	}
 }
 
-func TestExplicitRenPyVersionRejectsConflictingVCMetadata(t *testing.T) {
+func TestExplicitRenPyVersionReportsActualScriptPathWhenGameDirIsWrong(t *testing.T) {
 	root := t.TempDir()
-	lib := filepath.Join(root, "lib")
-	writeVersionFixture(t, filepath.Join(root, "renpy", "vc_version.py"), "version = '7.8.2.24010101'\n")
-	writeVersionFixture(t, filepath.Join(lib, "renpy", "vc_version.py"), "version = '8.1.3.24010101'\n")
+	gameDir := filepath.Join(root, "game")
+	writeVersionFixture(t, filepath.Join(gameDir, "script_version.txt"), "(7, 8, 2)")
 
-	if got := ExplicitRenPyVersion(&GameInfo{RootDir: root, HasLib: true, LibDir: lib}); got != 0 {
-		t.Fatalf("conflicting VC metadata must be rejected, got %d", got)
+	// The diagnostic must make a path-selection error visible instead of
+	// returning the same generic "version not confirmed" message only.
+	detection := DetectExplicitRenPyVersion(&GameInfo{RootDir: root, GameDir: filepath.Join(root, "wrong-game-dir")})
+	if detection.Major != 0 {
+		t.Fatalf("wrong GameDir unexpectedly resolved a version: %d", detection.Major)
+	}
+	if !strings.Contains(strings.Join(detection.Diagnostics, "\n"), filepath.Join(root, "wrong-game-dir", "script_version.txt")) {
+		t.Fatalf("diagnostic did not print the attempted path: %v", detection.Diagnostics)
 	}
 }
