@@ -1,4 +1,7 @@
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +56,10 @@ class ReleaseArtifactTests(unittest.TestCase):
         resource = (ROOT / "winres/winres.json").read_text(encoding="utf-8")
         self.assertIn("test_windows_version_info.ps1", workflow)
         self.assertIn('Select-String -Path "main.go"', workflow)
-        self.assertIn("CompanyName      =", (ROOT / "scripts/test_windows_version_info.ps1").read_text(encoding="utf-8"))
+        self.assertIn(
+            "CompanyName      =",
+            (ROOT / "scripts/test_windows_version_info.ps1").read_text(encoding="utf-8"),
+        )
         self.assertIn("go-winres make", build)
         self.assertIn('"ProductName": "UnRen-Go"', resource)
         self.assertIn('"FileDescription": "UnRen-Go - Ren\'Py Game Utility"', resource)
@@ -78,8 +84,71 @@ class ReleaseArtifactTests(unittest.TestCase):
         main = (ROOT / "main.go").read_text(encoding="utf-8")
         help_source = (ROOT / "main_help.go").read_text(encoding="utf-8")
         self.assertIn("writeDetailedHelp(os.Stderr)", main)
-        for required in ("復原選項", "10) TL 語言切換器", "11) 將桌面存檔", "便攜式 rpycdec"):
+        for required in (
+            "復原選項",
+            "10) TL 語言切換器",
+            "11) 將桌面存檔",
+            "便攜式 rpycdec",
+        ):
             self.assertIn(required, help_source)
+
+    def test_windows_rpycdec_version_info_is_generated_and_verified(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/generate_pyinstaller_version_info.py", workflow)
+        self.assertIn("--version-file build/rpycdec-version-info.txt", workflow)
+        self.assertIn("scripts/test_windows_rpycdec_version_info.ps1", workflow)
+        self.assertIn("Verify Windows rpycdec VERSIONINFO", workflow)
+
+        generator = ROOT / "scripts/generate_pyinstaller_version_info.py"
+        source = ROOT / "main.go"
+        import re
+
+        main_source = source.read_text(encoding="utf-8")
+        version_match = re.search(
+            r'^const\s+version\s*=\s*"([0-9]+(?:\.[0-9]+){0,3})"\s*$',
+            main_source,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(version_match, "main.go must contain the application version")
+        source_version = version_match.group(1)
+        components = tuple(int(part, 10) for part in source_version.split("."))
+        padded = components + (0,) * (4 - len(components))
+        expected_tuple = ", ".join(str(part) for part in padded)
+        expected_version = ".".join(str(part) for part in padded)
+
+        with tempfile.TemporaryDirectory(prefix="unren-version-info-test-") as temp_dir:
+            for filename in ("rpycdec.exe", "rpycdec-windows-x64.exe"):
+                with self.subTest(filename=filename):
+                    output = Path(temp_dir) / f"{filename}.txt"
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            str(generator),
+                            "--source",
+                            str(source),
+                            "--output",
+                            str(output),
+                            "--filename",
+                            filename,
+                        ],
+                        cwd=ROOT,
+                        text=True,
+                        encoding="utf-8",
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        check=False,
+                        timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    version_source = output.read_text(encoding="utf-8")
+                    self.assertIn(f"filevers=({expected_tuple})", version_source)
+                    self.assertIn(f"prodvers=({expected_tuple})", version_source)
+                    self.assertIn(f"StringStruct('FileVersion', '{expected_version}')", version_source)
+                    self.assertIn("'040904B0'", version_source)
+                    self.assertIn("'040404B0'", version_source)
+                    self.assertIn(f"'OriginalFilename', '{filename}'", version_source)
+                    self.assertIn("'ProductName', 'UnRen-Go RPYC Decoder'", version_source)
+                    self.assertIn("'ProductName', 'UnRen-Go RPYC 解碼器'", version_source)
 
 
 if __name__ == "__main__":

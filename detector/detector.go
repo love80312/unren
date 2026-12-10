@@ -48,7 +48,6 @@ func DetectGame(dir string) (*GameInfo, error) {
 		info.RootDir = absDir
 		info.GameDir = filepath.Join(absDir, "game")
 	} else {
-		fmt.Printf("偵測失敗：在以下位置找不到 game 資料夾：%s\n", absDir)
 		return nil, &GameNotFoundError{Dir: absDir}
 	}
 
@@ -107,7 +106,7 @@ func scanGameFiles(gameDir string) (rpaFiles, rpycFiles, rpymcFiles []string, er
 }
 
 var (
-	renPyVersionStringPattern = regexp.MustCompile(`(?m)^\s*version\s*=\s*[\"']([0-9]+)\.`)
+	renPyVersionStringPattern = regexp.MustCompile(`(?m)^\s*version\s*=\s*["']([0-9]+)\.`)
 	renPyVersionTuplePattern  = regexp.MustCompile(`(?m)^\s*(?:version|version_tuple)\s*=\s*\(?\s*([0-9]+)\s*,`)
 )
 
@@ -228,22 +227,28 @@ func detectRenPyVersion(info *GameInfo) int {
 	return 0
 }
 
+// HasRPAFiles reports whether the game contains any RPA archives.
 func (g *GameInfo) HasRPAFiles() bool {
 	return len(g.RPAFiles) > 0
 }
 
+// HasRPYCFiles reports whether the game contains RPYC scripts or RPYMC modules.
 func (g *GameInfo) HasRPYCFiles() bool {
 	return len(g.RPYCFiles) > 0 || len(g.RPYMCFiles) > 0
 }
 
+// HasRPYMCFiles reports whether the game contains any compiled Ren'Py modules.
 func (g *GameInfo) HasRPYMCFiles() bool {
 	return len(g.RPYMCFiles) > 0
 }
 
+// GameNotFoundError reports that a directory does not contain a Ren'Py game.
 type GameNotFoundError struct {
 	Dir string
 }
 
+// Error puts the full path on a separate indented line so long paths do not
+// run together with the recovery prompt in a narrow terminal window.
 func (e *GameNotFoundError) Error() string {
-	return "在以下目錄中找不到 Ren'Py 遊戲：" + e.Dir
+	return "在以下目錄中找不到 Ren'Py 遊戲：\n       " + e.Dir
 }

@@ -51,6 +51,21 @@ extraction still requires the game's bundled Python runtime. If the standalone
 engine fails, the bundled `unrpyc` fallback also requires a compatible
 interpreter inside the game.
 
+## Windows file version information
+
+Both Windows executables in each package carry Windows VERSIONINFO resources:
+`unren-go` is generated with `go-winres`, and `rpycdec` is generated with
+PyInstaller's `--version-file` option. The version number is derived from
+`const version` in `main.go`; the decoder's `OriginalFilename` is set to the
+actual platform-specific executable name. Both resources contain English and
+Traditional Chinese string tables for the company, product, description,
+version, copyright, and comments fields.
+
+The workflow validates both executables after building them. The PowerShell
+checks read the Windows file version resource and compare the expected values
+for each field. This checks the actual built files rather than only checking
+the resource configuration source.
+
 ## Build and validation
 
 Each native platform job performs the following steps:
@@ -58,22 +73,20 @@ Each native platform job performs the following steps:
 1. Build the standalone decoder with PyInstaller `6.22.3` from the pinned
    `rpycdec` revision
    `cnfatal/rpycdec@3be3068c4ff1c321027a90763bf3b2a7b2a738ac`.
-2. Run the decoder CLI smoke tests and validate every supplied sample under
+2. On Windows, generate a bilingual PyInstaller VERSIONINFO file using the
+   version in `main.go`, embed it in `rpycdec`, and verify the resulting EXE.
+3. Run the decoder CLI smoke tests and validate every supplied sample under
    `未能解/` (currently 17 Ren'Py 7.8.2 RPYC samples).
-3. Run the Go test suite with `UNREN_RPYCDEC` pointing to that native decoder,
+4. Run the Go test suite with `UNREN_RPYCDEC` pointing to that native decoder,
    exercising the actual sidecar integration on the same operating system.
-4. Build the matching native Go executable and upload the two executables
-   together with the license notice as `UnRen-Go-<platform>`.
+5. Build the matching native Go executable. On Windows, embed and verify its
+   separate VERSIONINFO resource. Upload both executables and the license
+   notice together as `UnRen-Go-<platform>`.
 
 The sample files and sample reports are not included in downloadable
 artifacts. Per-file PASS/FAIL results are printed in the relevant Actions job
 log. Actions artifacts are retained for 30 days. This workflow does not create
 GitHub Releases, tags, or release assets.
-
-Windows builds additionally embed a VERSIONINFO resource. The Explorer
-Details tab contains product name, file description, file version, product
-version, original filename, and copyright information. A PowerShell CI test
-checks those fields after the Windows executable is built.
 
 ## Output safety
 
@@ -86,5 +99,5 @@ Failed temporary directories are removed.
 
 ## Third-party license
 
-The pinned rpycdec project is MIT licensed. Its copyright and license text are
+The pinned rpycdec project is MIT licensed. Its copyright and license text is
 included in `THIRD_PARTY_LICENSES.md` in every platform package.
