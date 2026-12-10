@@ -32,6 +32,9 @@ jobs:
           python -m py_compile files/python/rpatool.py files/python/rpa.py
           files/python/safe_install.py scripts/*.py
 
+      - name: Run RPYC sample harness encoding tests
+        run: python scripts/test_rpycdec_samples_harness.py
+
       - name: Run RPA archive safety tests
         run: python scripts/test_archive_safety.py
 
