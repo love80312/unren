@@ -122,7 +122,7 @@ jobs:
           VERSION="$(sed -nE 's/^const version = "([^"]+)".*/\1/p' main.go | head -n 1)"
           test -n "$VERSION"
           FILE_VERSION="${VERSION}.0"
-          go-winres make --arch "${{ matrix.goarch }}" --dir . \
+          go-winres make --in winres/winres.json --arch "${{ matrix.goarch }}" \
             --file-version "$FILE_VERSION" \
             --product-version "$FILE_VERSION"
           test -f "rsrc_windows_${{ matrix.goarch }}.syso"
@@ -167,10 +167,11 @@ jobs:
 
           Both executable files in this folder belong together. Keep the
           matching rpycdec executable beside the unren-go executable.
+          Do not mix executables from different platform packages.
 
           RPYC/RPYMC decompilation uses the included standalone rpycdec engine
           first. It does not require a system Python installation or the
-          game's Python runtime. The bundled unrpyc fallback is still used
+          game's Python runtime. The bundled unrpyc fallback is attempted
           when needed and requires a compatible Python runtime inside the game.
 
           RPA extraction requires the game's bundled Python runtime.
@@ -179,9 +180,10 @@ jobs:
           executable files if the archive tool did not preserve executable
           permissions.
 
-          The Windows UnRen-Go executable includes file version, product
-          version, product name, description, and copyright information in
-          its Explorer file properties.
+          Windows UnRen-Go includes English and Traditional Chinese VERSIONINFO.
+          Explorer Properties > Details contains product name, file description,
+          company, file version, product version, original filename, copyright,
+          and comments.
           EOF
 
       - name: Upload this platform's paired ZIP artifact
