@@ -26,9 +26,8 @@ mkdir -p "$OUTPUT_DIR"
 # for a complete platform set.
 rm -f "$OUTPUT_DIR"/"$BINARY_NAME"-*
 
-# Windows executables need a VERSIONINFO resource for Explorer's Details tab.
-# go-winres generates architecture-specific .syso files that the Go compiler
-# embeds automatically. The files are removed when this script exits.
+# Windows file properties use the commit count, not the older CLI app version.
+# A complete Git history is required so this number is deterministic.
 needs_windows_resource=false
 for target in "${TARGETS[@]}"; do
     read -r goos _ _ <<< "$target"
@@ -44,9 +43,12 @@ cleanup_resources() {
 trap cleanup_resources EXIT
 
 if [[ "$needs_windows_resource" == true ]]; then
-    VERSION="$(sed -nE 's/^const version = "([^"]+)".*/\1/p' main.go | head -n 1)"
-    if [[ -z "$VERSION" ]]; then
-        echo "ERROR: Could not read the application version from main.go." >&2
+    if ! COMMIT_COUNT="$(git rev-list --count HEAD 2>/dev/null)" || ! [[ "$COMMIT_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: Windows VERSIONINFO requires a complete Git checkout with commit history." >&2
+        exit 1
+    fi
+    if (( COMMIT_COUNT > 65535 )); then
+        echo "ERROR: Git commit count exceeds the Windows VERSIONINFO component limit (65535)." >&2
         exit 1
     fi
 
@@ -57,8 +59,8 @@ if [[ "$needs_windows_resource" == true ]]; then
     fi
     export PATH="$GO_BIN:$PATH"
 
-    FILE_VERSION="${VERSION}.0"
-    echo "Generating Windows VERSIONINFO resources (${FILE_VERSION})..."
+    FILE_VERSION="0.0.${COMMIT_COUNT}.0"
+    echo "Generating Windows VERSIONINFO resources (${FILE_VERSION}; ${COMMIT_COUNT} Git commits)..."
     go-winres make --in winres/winres.json --arch amd64,arm64 \
         --file-version "$FILE_VERSION" \
         --product-version "$FILE_VERSION"

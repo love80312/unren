@@ -84,23 +84,20 @@ func main() {
 		}
 		if automationMode {
 			fmt.Println()
-			fmt.Printf("   ! 錯誤：遊戲偵測或檔案掃描失敗，無法繼續。\n")
-			fmt.Printf("     原因：%v\n", err)
-			fmt.Println()
+			writeDetectionError(os.Stdout, err)
 			os.Exit(1)
 		}
 
 		utils.ClearTerminal()
 		fmt.Println()
-		fmt.Printf("   ! 錯誤：遊戲偵測或檔案掃描失敗：%v\n", err)
-		fmt.Println()
-		fmt.Println("  復原選項：")
-		fmt.Println("    1) 瀏覽遊戲目錄")
-		fmt.Println("    2) 顯示說明")
-		fmt.Println("    3) 離開")
-		fmt.Println()
+		writeDetectionError(os.Stdout, err)
+		writeHeading(os.Stdout, "復原選項")
+		writeNumberedItem(os.Stdout, "1)", "瀏覽並選擇遊戲目錄")
+		writeNumberedItem(os.Stdout, "2)", "顯示完整說明")
+		writeNumberedItem(os.Stdout, "3)", "離開程式")
+		fmt.Fprintln(os.Stdout)
 
-		option := readInput("請輸入 1-3（或拖放資料夾至此）：")
+		option := readInput("請輸入 1～3（或貼上遊戲資料夾路徑）：")
 		fmt.Println()
 		if stdinEOF && option == "" {
 			return
@@ -126,8 +123,8 @@ func main() {
 		case "3":
 			return
 		default:
-			fmt.Printf("   ! 無效選項：%s\n", option)
-			fmt.Println("     請輸入 1、2、3 或有效路徑。")
+			writeParagraph(os.Stdout, "無效選項："+option)
+			writeParagraph(os.Stdout, "請輸入 1、2、3，或貼上有效的遊戲資料夾路徑。")
 			if stdinEOF {
 				return
 			}

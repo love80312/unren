@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,23 @@ SUPPORTED_TARGETS = (
     "macos-x64",
     "macos-arm64",
 )
+
+
+def git_commit_count() -> int:
+    result = subprocess.run(
+        ["git", "rev-list", "--count", "HEAD"],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+        timeout=15,
+    )
+    count = int(result.stdout.strip(), 10)
+    if count < 1:
+        raise AssertionError(f"Git returned an invalid commit count: {count}")
+    return count
 
 
 class ReleaseArtifactTests(unittest.TestCase):
@@ -50,23 +68,43 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.assertNotIn("go-winres make --arch", source)
             self.assertNotIn("--dir .", source)
 
-    def test_windows_version_resource_is_generated_and_verified(self):
+    def test_windows_version_info_uses_full_git_history(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         build = (ROOT / "build.sh").read_text(encoding="utf-8")
-        resource = (ROOT / "winres/winres.json").read_text(encoding="utf-8")
-        self.assertIn("test_windows_version_info.ps1", workflow)
-        self.assertIn('Select-String -Path "main.go"', workflow)
-        self.assertIn(
-            "CompanyName      =",
-            (ROOT / "scripts/test_windows_version_info.ps1").read_text(encoding="utf-8"),
-        )
-        self.assertIn("go-winres make", build)
-        self.assertIn('"ProductName": "UnRen-Go"', resource)
-        self.assertIn('"FileDescription": "UnRen-Go - Ren\'Py Game Utility"', resource)
-        self.assertIn('"FileVersion": "0.0.6.0"', resource)
-        self.assertIn('"0404"', resource)
-        self.assertIn('"LegalCopyright"', resource)
-        self.assertIn('"OriginalFilename"', resource)
+        self.assertIn("fetch-depth: 0", workflow)
+        self.assertIn("git rev-list --count HEAD", workflow)
+        self.assertIn("git rev-list --count HEAD", build)
+        self.assertIn('FILE_VERSION="0.0.${COMMIT_COUNT}.0"', workflow)
+        self.assertIn('FILE_VERSION="0.0.${COMMIT_COUNT}.0"', build)
+        self.assertNotIn('Select-String -Path "main.go"', workflow)
+
+        for script_name in (
+            "test_windows_version_info.ps1",
+            "test_windows_rpycdec_version_info.ps1",
+        ):
+            script = (ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+            self.assertIn("[Parameter(Mandatory = $true)]", script)
+            self.assertIn("[string] $ExpectedVersion", script)
+            self.assertNotIn('"0.0.6.0"', script)
+            self.assertIn('FileVersion      = $ExpectedVersion', script)
+            self.assertIn('ProductVersion   = $ExpectedVersion', script)
+
+    def test_windows_version_resource_has_dynamic_version_placeholders(self):
+        build = (ROOT / "build.sh").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        resource = json.loads((ROOT / "winres/winres.json").read_text(encoding="utf-8"))
+        version = resource["RT_VERSION"]["#1"]["0000"]
+        self.assertEqual(version["fixed"]["file_version"], "0.0.0.0")
+        self.assertEqual(version["fixed"]["product_version"], "0.0.0.0")
+        for language in ("0409", "0404"):
+            self.assertEqual(version["info"][language]["FileVersion"], "0.0.0.0")
+            self.assertEqual(version["info"][language]["ProductVersion"], "0.0.0.0")
+            self.assertIn("CompanyName", version["info"][language])
+        for source in (build, workflow):
+            self.assertIn("--file-version \"$FILE_VERSION\"", source)
+            self.assertIn("--product-version \"$FILE_VERSION\"", source)
+        self.assertIn('"ProductName": "UnRen-Go"', json.dumps(version))
+        self.assertIn("UnRen-Go - Ren'Py Game Utility", json.dumps(version))
 
     def test_go_build_script_lists_the_six_supported_targets(self):
         build = (ROOT / "build.sh").read_text(encoding="utf-8")
@@ -84,49 +122,25 @@ class ReleaseArtifactTests(unittest.TestCase):
         main = (ROOT / "main.go").read_text(encoding="utf-8")
         help_source = (ROOT / "main_help.go").read_text(encoding="utf-8")
         self.assertIn("writeDetailedHelp(os.Stderr)", main)
+        self.assertIn("writeDetectionError(os.Stdout, err)", main)
         for required in (
             "復原選項",
-            "10) TL 語言切換器",
-            "11) 將桌面存檔",
+            "10)",
+            "TL 語言切換器",
+            "11)",
+            "將桌面存檔與 persistent 資料改用 game/saves",
             "便攜式 rpycdec",
+            "writeParagraph",
+            "helpLineWidth",
         ):
             self.assertIn(required, help_source)
 
-    def test_windows_rpycdec_version_info_is_generated_and_verified(self):
-        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("scripts/generate_pyinstaller_version_info.py", workflow)
-        self.assertIn("--output build/rpycdec-version-info.txt", workflow)
-        self.assertIn(
-            "version_args+=(--version-file ../rpycdec-version-info.txt)",
-            workflow,
-        )
-        self.assertNotIn("--version-file build/rpycdec-version-info.txt", workflow)
-        self.assertIn("scripts/test_windows_rpycdec_version_info.ps1", workflow)
-        self.assertIn("Verify Windows rpycdec VERSIONINFO", workflow)
-
-        # PyInstaller resolves --version-file relative to --specpath. Verify
-        # that ../ from build/pyinstaller points to the generated build/ file.
-        spec_dir = ROOT / "build" / "pyinstaller"
-        generated_version_file = ROOT / "build" / "rpycdec-version-info.txt"
-        resolved_version_file = (spec_dir / ".." / "rpycdec-version-info.txt").resolve()
-        self.assertEqual(resolved_version_file, generated_version_file.resolve())
-
+    def test_rpycdec_version_info_uses_commit_count_not_cli_app_version(self):
         generator = ROOT / "scripts/generate_pyinstaller_version_info.py"
         source = ROOT / "main.go"
-        import re
-
-        main_source = source.read_text(encoding="utf-8")
-        version_match = re.search(
-            r'^const\s+version\s*=\s*"([0-9]+(?:\.[0-9]+){0,3})"\s*$',
-            main_source,
-            re.MULTILINE,
-        )
-        self.assertIsNotNone(version_match, "main.go must contain the application version")
-        source_version = version_match.group(1)
-        components = tuple(int(part, 10) for part in source_version.split("."))
-        padded = components + (0,) * (4 - len(components))
-        expected_tuple = ", ".join(str(part) for part in padded)
-        expected_version = ".".join(str(part) for part in padded)
+        expected_count = git_commit_count()
+        expected_tuple = f"0, 0, {expected_count}, 0"
+        expected_version = f"0.0.{expected_count}.0"
 
         with tempfile.TemporaryDirectory(prefix="unren-version-info-test-") as temp_dir:
             for filename in ("rpycdec.exe", "rpycdec-windows-x64.exe"):
@@ -152,10 +166,12 @@ class ReleaseArtifactTests(unittest.TestCase):
                         timeout=30,
                     )
                     self.assertEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f"Git commit count {expected_count}", result.stdout)
                     version_source = output.read_text(encoding="utf-8")
                     self.assertIn(f"filevers=({expected_tuple})", version_source)
                     self.assertIn(f"prodvers=({expected_tuple})", version_source)
                     self.assertIn(f"StringStruct('FileVersion', '{expected_version}')", version_source)
+                    self.assertIn(f"StringStruct('ProductVersion', '{expected_version}')", version_source)
                     self.assertIn("'040904B0'", version_source)
                     self.assertIn("'040404B0'", version_source)
                     self.assertIn(f"'OriginalFilename', '{filename}'", version_source)

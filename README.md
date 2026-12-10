@@ -29,6 +29,7 @@ This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine 
 
 - Go 1.25.6 or later for building from source.
 - Bash for running the cross-platform Go build script.
+- A complete Git checkout with commit history. Windows Explorer version metadata is generated from the number of commits reachable from the checked-out `HEAD`.
 - Python 3.12, PyInstaller 6.22.3, and the pinned `rpycdec` revision for building the standalone decoder.
 - A game-bundled Python runtime is needed for RPA extraction and the legacy `unrpyc` fallback.
 - The matching standalone `rpycdec` executable does not require a separate system Python installation or the game's Python runtime for RPYC/RPYMC decoding.
@@ -52,7 +53,7 @@ The script generates these Go binaries in `dist/`:
 | macOS | Intel x64 | `unren-go-macos-x64` |
 | macOS | Apple Silicon ARM64 | `unren-go-macos-arm64` |
 
-The script embeds Windows VERSIONINFO resources into both Windows executables. It installs the pinned build-time tool `go-winres` when needed. The generated Windows file properties show product name, file description, file/product version, original filename, and copyright.
+The script embeds Windows VERSIONINFO resources into both Windows executables. It installs the pinned build-time tool `go-winres` when needed. The generated Windows file properties show product name, file description, file/product version, original filename, company, and copyright. The FileVersion and ProductVersion use `0.0.<commit-count>.0`; the count is calculated from the complete Git history at the build's `HEAD` and is independent of the CLI application version.
 
 `build.sh` builds the Go application only. The standalone `rpycdec` executable must be built on its target operating system; the Actions workflow performs that native build and pairs it with the matching Go executable.
 
@@ -244,7 +245,7 @@ The embedded Python scripts are extracted into a private temporary directory cre
 
 ## Tests and continuous integration
 
-The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It builds six platform packages on native runners. Each job:
+The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It checks out the complete Git history so Windows VERSIONINFO can derive a deterministic file/product version from the number of commits reachable from the exact build revision. It builds six platform packages on native runners. Each job:
 
 1. Builds the matching standalone `rpycdec` executable with pinned PyInstaller and upstream source versions.
 2. Runs CLI smoke tests and validates the supplied 17 Ren'Py 7.8.2 RPYC samples.
@@ -257,9 +258,9 @@ Per-file sample results are printed in each platform job log; no sample report i
 
 ## Version
 
-Current application version: `0.0.6`
+CLI application version: `0.0.6`.
 
-Windows Explorer file metadata uses file/product version `0.0.6.0`.
+Windows Explorer FileVersion and ProductVersion are generated from the number of commits reachable from the checked-out Git `HEAD`, using the numeric format `0.0.<commit-count>.0`. For example, a source revision with 82 reachable commits produces `0.0.82.0`. This is a build-history identifier, not a replacement for the CLI application version or a semantic release tag.
 
 ```bash
 ./unren-go --version

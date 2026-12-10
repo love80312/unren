@@ -1,43 +1,54 @@
 #!/usr/bin/env python3
-"""Generate a PyInstaller Windows VERSIONINFO file from main.go's version.
+"""Generate PyInstaller VERSIONINFO from the reachable Git commit count.
 
-The generated file is consumed only by Windows builds.  The version number is
-read from the Go application source so the two Windows executables cannot
-silently drift to different product versions.
+The CLI application version remains defined in main.go. Windows Explorer's
+FileVersion and ProductVersion instead use 0.0.<commit-count>.0 so the Details
+tab reflects this branch's build history rather than an old application tag.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
-import re
+import subprocess
 from pathlib import Path
 
-VERSION_PATTERN = re.compile(
-    r'^const\s+version\s*=\s*"([0-9]+(?:\.[0-9]+){0,3})"\s*$',
-    re.MULTILINE,
-)
 
+def read_commit_version(source: Path) -> tuple[tuple[int, int, int, int], int]:
+    """Return a four-part Windows version derived from commits reachable at HEAD."""
+    if not source.is_file():
+        raise ValueError(f"version source file does not exist: {source}")
 
-def read_application_version(source: Path) -> tuple[str, tuple[int, int, int, int]]:
-    """Return the displayed version and its four-part Windows version tuple."""
+    repository_root = source.resolve().parent
     try:
-        source_text = source.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ValueError(f"cannot read version source {source}: {exc}") from exc
-
-    match = VERSION_PATTERN.search(source_text)
-    if match is None:
+        result = subprocess.run(
+            ["git", "rev-list", "--count", "HEAD"],
+            cwd=repository_root,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(
-            f'could not find a numeric Go declaration like const version = "0.0.6" in {source}'
+            "cannot read the Git commit history; build from a complete Git checkout "
+            "with the full history available"
+        ) from exc
+
+    raw_count = result.stdout.strip()
+    if not raw_count.isdecimal():
+        raise ValueError(f"Git returned an invalid commit count: {raw_count!r}")
+    commit_count = int(raw_count, 10)
+    if commit_count < 1:
+        raise ValueError(f"Git commit count must be positive, got {commit_count}")
+    if commit_count > 65535:
+        raise ValueError(
+            f"Git commit count exceeds the Windows 16-bit version component limit: {commit_count}"
         )
 
-    version = match.group(1)
-    components = tuple(int(part, 10) for part in version.split("."))
-    if any(component > 65535 for component in components):
-        raise ValueError(f"version component exceeds the Windows 16-bit limit: {version}")
-    padded = components + (0,) * (4 - len(components))
-    return version, (padded[0], padded[1], padded[2], padded[3])
+    return (0, 0, commit_count, 0), commit_count
 
 
 def build_version_info(version_tuple: tuple[int, int, int, int], filename: str) -> str:
@@ -74,17 +85,18 @@ def build_version_info(version_tuple: tuple[int, int, int, int], filename: str) 
             f"            StringStruct({name!r}, {values[field_index]!r})"
             for name, *values in fields
         ]
+        joined_entries = ",\n".join(entries)
         return (
             f"      StringTable(\n"
             f"        {language!r},\n"
             f"        [\n"
-            f"{',\n'.join(entries)}\n"
+            f"{joined_entries}\n"
             f"        ]\n"
             f"      )"
         )
 
-    result = f'''# UTF-8 PyInstaller VERSIONINFO generated from main.go.
-# Do not edit the version values here; update main.go and regenerate this file.
+    result = f'''# UTF-8 PyInstaller VERSIONINFO generated from the Git commit count.
+# FileVersion and ProductVersion use 0.0.<commit-count>.0.
 VSVersionInfo(
   ffi=FixedFileInfo(
     filevers=({file_tuple}),
@@ -115,7 +127,12 @@ VSVersionInfo(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True, help="path to main.go")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        required=True,
+        help="path to main.go; its parent directory is used to locate the Git repository",
+    )
     parser.add_argument("--output", type=Path, required=True, help="output VERSIONINFO text path")
     parser.add_argument("--filename", required=True, help="exact Windows executable basename")
     args = parser.parse_args()
@@ -125,7 +142,7 @@ def main() -> int:
         parser.error("--filename must be a non-empty executable basename")
 
     try:
-        version, version_tuple = read_application_version(args.source)
+        version_tuple, commit_count = read_commit_version(args.source)
         content = build_version_info(version_tuple, filename)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(content, encoding="utf-8", newline="\n")
@@ -133,7 +150,10 @@ def main() -> int:
         parser.exit(2, f"ERROR: {exc}\n")
 
     file_version = ".".join(str(part) for part in version_tuple)
-    print(f"Generated Windows VERSIONINFO for {filename}: {file_version} (source version {version})")
+    print(
+        f"Generated Windows VERSIONINFO for {filename}: {file_version} "
+        f"(Git commit count {commit_count})"
+    )
     print(f"Output: {args.output}")
     return 0
 

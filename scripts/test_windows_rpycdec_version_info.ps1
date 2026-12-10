@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $Path,
 
-    [string] $ExpectedVersion = "0.0.6.0"
+    [Parameter(Mandatory = $true)]
+    [string] $ExpectedVersion
 )
 
 $resolvedPath = (Resolve-Path -LiteralPath $Path).Path
