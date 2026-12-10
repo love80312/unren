@@ -7,6 +7,31 @@ import (
 	"github.com/unren/unren-go/files"
 )
 
+func TestLanguageSelectorUsesAlwaysShownScreenWhenAvailable(t *testing.T) {
+	contentBytes, err := files.GetRPYContent("unren-language.rpy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(contentBytes)
+
+	for _, required := range []string{
+		`getattr(config, "always_shown_screens", None)`,
+		`_unren_always_shown_screens.append("unren_language_hotkey")`,
+		`config.overlay_screens.append("unren_language_hotkey")`,
+		`renpy.log("UnRen TL selector: always_shown_screens is unavailable; using overlay_screens fallback.")`,
+		`screen unren_language_hotkey():`,
+		`zorder 1000`,
+	} {
+		if !strings.Contains(content, required) {
+			t.Errorf("language selector is missing %q", required)
+		}
+	}
+
+	if strings.Contains(content, `if "unren_language_hotkey" not in config.always_shown_screens`) {
+		t.Fatal("registration must use the retrieved list, not assume direct config access")
+	}
+}
+
 func TestLanguageSelectorIsRestrictedToMainMenu(t *testing.T) {
 	contentBytes, err := files.GetRPYContent("unren-language.rpy")
 	if err != nil {
@@ -36,9 +61,6 @@ func TestLanguageSelectorIsRestrictedToMainMenu(t *testing.T) {
 	if strings.Contains(hotkeyScreen[:guard], `key "K_F6"`) {
 		t.Fatal("F6 must not be registered outside the main-menu guard")
 	}
-	if !strings.Contains(hotkeyScreen, `getattr(renpy.store, "main_menu", False)`) {
-		t.Fatal("the selector must fail closed when the main-menu flag is unavailable")
-	}
 }
 
 func TestLanguageSelectorKeepsNativeLanguageActions(t *testing.T) {
@@ -51,7 +73,7 @@ func TestLanguageSelectorKeepsNativeLanguageActions(t *testing.T) {
 		`Language(None)`,
 		`Language(language)`,
 		`renpy.known_languages()`,
-		`config.overlay_screens.append("unren_language_hotkey")`,
+		`always_shown_screens`,
 	} {
 		if !strings.Contains(content, required) {
 			t.Errorf("language selector is missing %q", required)

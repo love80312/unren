@@ -1,6 +1,7 @@
 # UnRen TL Language Selector for Ren'Py 7.x / 8.x
-# The selector is available only while Ren'Py is in its main-menu context.
-# Both the visible tab and F6 binding disappear after a game is started or loaded.
+# The selector is registered as an always-shown screen when supported, so it
+# remains available in the main menu even when a game suppresses overlays.
+# The button and F6 binding are still gated to the main-menu context only.
 
 init 999 python:
     import os as _unren_os
@@ -27,8 +28,17 @@ init 999 python:
         languages.sort(key=lambda value: value.lower())
         return languages
 
-    if "unren_language_hotkey" not in config.overlay_screens:
-        config.overlay_screens.append("unren_language_hotkey")
+    # Ren'Py 7.5.3+ / 8.0.3+ provides always_shown_screens. Unlike
+    # overlay_screens, these screens are kept visible in main/game menus and
+    # when the interface is hidden. Older engines retain the overlay fallback.
+    _unren_always_shown_screens = getattr(config, "always_shown_screens", None)
+    if _unren_always_shown_screens is not None:
+        if "unren_language_hotkey" not in _unren_always_shown_screens:
+            _unren_always_shown_screens.append("unren_language_hotkey")
+    else:
+        if "unren_language_hotkey" not in config.overlay_screens:
+            config.overlay_screens.append("unren_language_hotkey")
+        renpy.log("UnRen TL selector: always_shown_screens is unavailable; using overlay_screens fallback.")
 
 transform unren_language_button_expand:
     xsize 46
@@ -38,10 +48,11 @@ transform unren_language_button_expand:
         ease 0.16 xsize 46
 
 screen unren_language_hotkey():
+    zorder 1000
     default _unren_language_hovered = False
 
-    # Ren'Py 7/8 sets store.main_menu to True in the main-menu context and
-    # False after starting/loading a game. Fail closed if the flag is absent.
+    # Match Ren'Py's own main_menu state. The always-shown registration makes
+    # the screen available in menus; this guard prevents gameplay/pause access.
     if getattr(renpy.store, "main_menu", False):
         key "K_F6" action Show("unren_language_menu")
 
@@ -67,7 +78,7 @@ screen unren_language_hotkey():
 
 screen unren_language_menu():
     modal True
-    zorder 200
+    zorder 2000
 
     key "K_ESCAPE" action Hide("unren_language_menu")
 
