@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise the portable rpycdec executable against the repository sample corpus."""
+"""Validate portable rpycdec output and AST inspection against known samples.
+
+This is a structural smoke/regression test, not a Ren'Py SDK round-trip test.
+The latter requires matching SDK versions and is deliberately not claimed here.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +37,21 @@ EXPECTED_SAMPLE_NAMES = (
 )
 
 
+def run_command(command: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str]:
+    result = subprocess.run(
+        command,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=timeout,
+    )
+    return result.returncode, result.stdout
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", type=Path, help="path to the built rpycdec executable")
@@ -64,6 +83,31 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="unren-rpycdec-samples-") as temp_root:
         temp_path = Path(temp_root)
         for sample in samples:
+            checks: list[str] = []
+            failure_output = ""
+            ok = True
+
+            # AST dump independently exercises container loading and
+            # deserialization before the source-generation path is accepted.
+            try:
+                dump_code, dump_output = run_command(
+                    [str(engine), "rpyc", "dump", str(sample)], ROOT
+                )
+                dump_ok = dump_code == 0 and bool(dump_output.strip())
+                checks.append(
+                    f"AST dump={'yes' if dump_ok else 'no'}"
+                    f" ({len(dump_output.encode('utf-8'))} chars)"
+                )
+                if not dump_ok:
+                    ok = False
+                    failure_output = dump_output
+            except subprocess.TimeoutExpired:
+                ok = False
+                checks.append("AST dump=timeout after 120 seconds")
+            except OSError as exc:
+                ok = False
+                checks.append(f"AST dump=execution error: {type(exc).__name__}: {exc}")
+
             output_dir = temp_path / sample.stem
             output_dir.mkdir(parents=True, exist_ok=True)
             command = [
@@ -75,37 +119,38 @@ def main() -> int:
                 str(output_dir),
             ]
             try:
-                result = subprocess.run(
-                    command,
-                    cwd=str(ROOT),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                    timeout=120,
-                )
+                result_code, result_output = run_command(command, ROOT)
                 output = output_dir / f"{sample.stem}.rpy"
-                ok = (
-                    result.returncode == 0
-                    and output.is_file()
-                    and not output.is_symlink()
-                    and output.stat().st_size > 0
+                output_exists = output.is_file() and not output.is_symlink()
+                output_size = output.stat().st_size if output_exists else 0
+                source_ok = False
+                source_issue = "missing or non-regular output"
+                if output_exists and output_size > 0:
+                    raw = output.read_bytes()
+                    if b"\x00" in raw:
+                        source_issue = "generated source contains NUL bytes"
+                    else:
+                        try:
+                            source_text = raw.decode("utf-8")
+                            source_ok = bool(source_text.strip())
+                            source_issue = "valid non-empty UTF-8 source" if source_ok else "empty text source"
+                        except UnicodeDecodeError as exc:
+                            source_issue = f"generated source is not UTF-8: {exc}"
+                decompile_ok = result_code == 0 and source_ok
+                checks.append(
+                    f"decompile={'yes' if decompile_ok else 'no'}; "
+                    f"exit={result_code}; bytes={output_size}; {source_issue}"
                 )
-                detail = (
-                    f"exit={result.returncode}; "
-                    f"output={'yes' if output.is_file() else 'no'}; "
-                    f"bytes={output.stat().st_size if output.is_file() else 0}"
-                )
-                if not ok and result.stdout.strip():
-                    detail += "\n" + result.stdout.strip()
+                if not decompile_ok:
+                    ok = False
+                    if result_output.strip():
+                        failure_output = (failure_output + "\n" + result_output).strip()
             except subprocess.TimeoutExpired:
                 ok = False
-                detail = "timeout after 120 seconds"
+                checks.append("decompile=timeout after 120 seconds")
             except OSError as exc:
                 ok = False
-                detail = f"execution error: {type(exc).__name__}: {exc}"
+                checks.append(f"decompile=execution error: {type(exc).__name__}: {exc}")
 
             if ok:
                 passed += 1
@@ -113,9 +158,13 @@ def main() -> int:
             else:
                 failed += 1
                 status = "FAIL"
-            print(f"[{status}] {sample.name} ({sample.stat().st_size} bytes): {detail}")
+            print(f"[{status}] {sample.name} ({sample.stat().st_size} bytes): " + "; ".join(checks))
+            if not ok and failure_output:
+                print(failure_output.strip())
 
     print(f"\nSUMMARY: {passed}/{len(samples)} passed; {failed} failed")
+    print("NOTE: passing verifies successful AST dump and non-empty UTF-8 source generation;")
+    print("      it does not prove semantic equivalence without a matching Ren'Py SDK round trip.")
     return 0 if failed == 0 else 1
 
 

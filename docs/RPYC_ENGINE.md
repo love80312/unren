@@ -7,8 +7,8 @@ Ren'Py AST reconstruction are delegated to specialized engines.
 ## Backend order
 
 1. `rpycdec` is the first-choice portable backend. It recognizes legacy RPYC
-   and RPC2 containers, tries the original slot before the translated slot,
-   uses a restricted pickle unpickler, and writes readable source.
+   and RPC2 containers, supports original/translated slots, uses a restricted
+   pickle unpickler, and writes readable source.
 2. The bundled `unrpyc` implementation remains the compatibility fallback.
    It is attempted per file only when rpycdec fails and a game Python runtime
    exists. Ren'Py version detection reads generated `renpy/vc_version.py`
@@ -55,11 +55,12 @@ interpreter inside the game.
 
 Both Windows executables in each package carry Windows VERSIONINFO resources:
 `unren-go` is generated with `go-winres`, and `rpycdec` is generated with
-PyInstaller's `--version-file` option. The version number is derived from
-`const version` in `main.go`; the decoder's `OriginalFilename` is set to the
-actual platform-specific executable name. Both resources contain English and
-Traditional Chinese string tables for the company, product, description,
-version, copyright, and comments fields.
+PyInstaller's `--version-file` option. The version number is derived from the
+number of Git commits reachable from the packaged source revision, not from
+`const version` in `main.go`; the CLI application version remains independent.
+The decoder's `OriginalFilename` is set to the actual platform-specific
+executable name. Both resources contain English and Traditional Chinese string
+tables for the company, product, description, version, copyright, and comments.
 
 The workflow validates both executables after building them. The PowerShell
 checks read the Windows file version resource and compare the expected values
@@ -70,18 +71,28 @@ the resource configuration source.
 
 Each native platform job performs the following steps:
 
-1. Build the standalone decoder with PyInstaller `6.22.3` from the pinned
+1. Run the cross-platform Python safety and fallback regression gate before
+   starting any native package build.
+2. Build the standalone decoder with PyInstaller `6.22.3` from the pinned
    `rpycdec` revision
    `cnfatal/rpycdec@3be3068c4ff1c321027a90763bf3b2a7b2a738ac`.
-2. On Windows, generate a bilingual PyInstaller VERSIONINFO file using the
-   version in `main.go`, embed it in `rpycdec`, and verify the resulting EXE.
-3. Run the decoder CLI smoke tests and validate every supplied sample under
-   `未能解/` (currently 17 Ren'Py 7.8.2 RPYC samples).
-4. Run the Go test suite with `UNREN_RPYCDEC` pointing to that native decoder,
+3. On Windows, generate a bilingual PyInstaller VERSIONINFO file using the
+   Git commit count, embed it in `rpycdec`, and verify the resulting EXE.
+4. Run the decoder AST-dump and source-generation checks against every supplied
+   sample under `未能解/` (currently 17 Ren'Py 7.8.2 `.rpyc` samples).
+5. Run the Go test suite with `UNREN_RPYCDEC` pointing to that native decoder,
    exercising the actual sidecar integration on the same operating system.
-5. Build the matching native Go executable. On Windows, embed and verify its
+6. Build the matching native Go executable. On Windows, embed and verify its
    separate VERSIONINFO resource. Upload both executables and the license
    notice together as `UnRen-Go-<platform>`.
+
+The sample checks require an AST dump to complete and the decompiled output to
+be a non-empty UTF-8 source file without NUL bytes. They are stronger than an
+exit-code-only smoke test, but they are **not** a proof of semantic equivalence.
+A full round-trip comparison requires the matching Ren'Py SDK: compile the
+source again and compare the original and rebuilt ASTs. The upstream `rpycdec`
+project uses this SDK-based strategy; UnRen does not claim that test coverage
+until matching SDK fixtures are added and run.
 
 The sample files and sample reports are not included in downloadable
 artifacts. Per-file PASS/FAIL results are printed in the relevant Actions job

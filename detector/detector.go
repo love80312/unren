@@ -102,6 +102,12 @@ func scanGameFiles(gameDir string) (rpaFiles, rpycFiles, rpymcFiles []string, er
 		}
 		return nil
 	})
+	if err == nil {
+		// Ren'Py sorts archive tuples in descending order before registering
+		// them. Keep that order during extraction so the first archive that
+		// supplies a duplicate member also matches the game's runtime winner.
+		orderRPAArchives(rpaFiles)
+	}
 	return rpaFiles, rpycFiles, rpymcFiles, err
 }
 

@@ -15,9 +15,9 @@ import (
 var rpyFiles embed.FS
 
 // rpatool.py is shared by the Python 2 and Python 3 runtime paths.
-// The former rpatool_py2.py was byte-for-byte identical and has been removed.
+// The former rpatool_py2.py duplicate was byte-for-byte identical and has been removed.
 //
-//go:embed python/rpatool.py python/rpa.py
+//go:embed python/rpatool.py python/rpa.py python/safe_install.py
 var rpaScripts embed.FS
 
 //go:embed python/unrpyc_py3/*
@@ -75,16 +75,26 @@ var RPYFiles = struct {
 	Rollback: "unren-rollback.rpy",
 }
 
-// GetRPATool returns the shared rpatool Python script content.
+// GetRPATool returns the shared rpatool Python script content with the
+// no-overwrite output policy used by the embedded runtime.
 // The python3 argument is retained for API compatibility. The Python 2 and
 // Python 3 copies were byte-for-byte identical, so both runtime paths use python/rpatool.py.
 func GetRPATool(_ bool) ([]byte, error) {
-	return rpaScripts.ReadFile("python/rpatool.py")
+	source, err := rpaScripts.ReadFile("python/rpatool.py")
+	if err != nil {
+		return nil, err
+	}
+	return prepareRPAExtractor(source, "extract_archive")
 }
 
-// GetRPAFallback returns the simple rpa.py fallback extractor.
+// GetRPAFallback returns the RPA-3.0 fallback extractor with the same
+// no-overwrite output policy as the primary extractor.
 func GetRPAFallback() ([]byte, error) {
-	return rpaScripts.ReadFile("python/rpa.py")
+	source, err := rpaScripts.ReadFile("python/rpa.py")
+	if err != nil {
+		return nil, err
+	}
+	return prepareRPAExtractor(source, "extract")
 }
 
 // ExtractUnrpyc extracts the selected unrpyc implementation to destDir.
