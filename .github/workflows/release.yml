@@ -69,6 +69,9 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
+        with:
+          # VERSIONINFO uses the number of commits reachable from HEAD.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -118,9 +121,11 @@ jobs:
         if: matrix.goos == 'windows'
         shell: pwsh
         run: |
-          $versionLine = Select-String -Path "main.go" -Pattern '^const version = "([^"]+)"' | Select-Object -First 1
-          if ($null -eq $versionLine) { throw "Could not read application version from main.go" }
-          $expectedVersion = $versionLine.Matches[0].Groups[1].Value + ".0"
+          $commitCount = (& git rev-list --count HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commitCount -notmatch '^[1-9][0-9]*$') {
+            throw "Could not determine the full Git commit count for VERSIONINFO"
+          }
+          $expectedVersion = "0.0.$commitCount.0"
           & "$env:GITHUB_WORKSPACE/scripts/test_windows_rpycdec_version_info.ps1" `
             -Path "dist/${{ matrix.decoder_file }}" `
             -ExpectedVersion $expectedVersion
@@ -139,15 +144,19 @@ jobs:
         if: matrix.goos == 'windows'
         shell: bash
         run: |
+          COMMIT_COUNT="$(git rev-list --count HEAD)"
+          if ! [[ "$COMMIT_COUNT" =~ ^[1-9][0-9]*$ ]] || (( COMMIT_COUNT > 65535 )); then
+            echo "ERROR: Invalid or unsupported Git commit count: $COMMIT_COUNT" >&2
+            exit 1
+          fi
+          FILE_VERSION="0.0.${COMMIT_COUNT}.0"
           go install github.com/tc-hib/go-winres@v0.3.3
           GO_BIN="$(go env GOPATH)/bin"
           if command -v cygpath >/dev/null 2>&1; then
             GO_BIN="$(cygpath -u "$GO_BIN")"
           fi
           export PATH="$GO_BIN:$PATH"
-          VERSION="$(sed -nE 's/^const version = "([^"]+)".*/\1/p' main.go | head -n 1)"
-          test -n "$VERSION"
-          FILE_VERSION="${VERSION}.0"
+          echo "Embedding Windows VERSIONINFO ${FILE_VERSION} from ${COMMIT_COUNT} Git commits."
           go-winres make --in winres/winres.json --arch "${{ matrix.goarch }}" \
             --file-version "$FILE_VERSION" \
             --product-version "$FILE_VERSION"
@@ -170,9 +179,11 @@ jobs:
         if: matrix.goos == 'windows'
         shell: pwsh
         run: |
-          $versionLine = Select-String -Path "main.go" -Pattern '^const version = "([^"]+)"' | Select-Object -First 1
-          if ($null -eq $versionLine) { throw "Could not read application version from main.go" }
-          $expectedVersion = $versionLine.Matches[0].Groups[1].Value + ".0"
+          $commitCount = (& git rev-list --count HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commitCount -notmatch '^[1-9][0-9]*$') {
+            throw "Could not determine the full Git commit count for VERSIONINFO"
+          }
+          $expectedVersion = "0.0.$commitCount.0"
           & "$env:GITHUB_WORKSPACE/scripts/test_windows_version_info.ps1" `
             -Path "dist/${{ matrix.go_file }}" `
             -ExpectedVersion $expectedVersion
@@ -207,8 +218,9 @@ jobs:
           permissions.
 
           On Windows, both unren-go and rpycdec include English and Traditional
-          Chinese VERSIONINFO. Explorer Properties > Details displays the
-          application and decoder product names, descriptions, versions,
+          Chinese VERSIONINFO. FileVersion and ProductVersion are based on the
+          number of Git commits reachable from the packaged source revision.
+          Explorer Properties > Details also shows product names, descriptions,
           original filenames, company, copyright, and comments.
           EOF
 
