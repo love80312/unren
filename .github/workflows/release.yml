@@ -1,4 +1,4 @@
-name: Build (Actions Artifact)
+name: Build (Platform ZIP Artifacts)
 
 on:
   push:
@@ -14,78 +14,94 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rpycdec-windows-x64:
-    name: Build portable RPYC decoder (Windows x64)
-    outputs:
-      sample_test_result: ${{ steps.test_samples.outcome }}
-    runs-on: windows-latest
-    timeout-minutes: 25
+  build-package:
+    name: Build ${{ matrix.target }} package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runs_on: windows-latest
+            goos: windows
+            goarch: amd64
+            decoder_stem: rpycdec-windows-x64
+            decoder_file: rpycdec-windows-x64.exe
+            go_file: unren-go-windows-x64.exe
+          - target: windows-arm64
+            runs_on: windows-11-arm
+            goos: windows
+            goarch: arm64
+            decoder_stem: rpycdec
+            decoder_file: rpycdec.exe
+            go_file: unren-go-windows-arm64.exe
+          - target: linux-x64
+            runs_on: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            decoder_stem: rpycdec-linux-x64
+            decoder_file: rpycdec-linux-x64
+            go_file: unren-go-linux-x64
+          - target: linux-arm64
+            runs_on: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            decoder_stem: rpycdec
+            decoder_file: rpycdec
+            go_file: unren-go-linux-arm64
+          - target: macos-x64
+            runs_on: macos-15-intel
+            goos: darwin
+            goarch: amd64
+            decoder_stem: rpycdec-macos-x64
+            decoder_file: rpycdec-macos-x64
+            go_file: unren-go-macos-x64
+          - target: macos-arm64
+            runs_on: macos-15
+            goos: darwin
+            goarch: arm64
+            decoder_stem: rpycdec-macos-arm64
+            decoder_file: rpycdec-macos-arm64
+            go_file: unren-go-macos-arm64
+
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 35
+
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install pinned rpycdec and PyInstaller
-        shell: pwsh
+        shell: bash
         run: |
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir pyinstaller==6.22.3 "git+https://github.com/cnfatal/rpycdec.git@3be3068c4ff1c321027a90763bf3b2a7b2a738ac"
 
-      - name: Build standalone decoder
-        shell: pwsh
+      - name: Build standalone RPYC decoder
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          python -m PyInstaller --clean --noconfirm --onefile --console `
-            --name rpycdec-windows-x64 `
-            --distpath dist `
-            --workpath build/pyinstaller `
-            --specpath build/pyinstaller `
-            --collect-all rpycdec `
-            --collect-all renpy `
-            --collect-all store `
+          mkdir -p dist
+          python -m PyInstaller --clean --noconfirm --onefile --console \
+            --name "${{ matrix.decoder_stem }}" \
+            --distpath dist \
+            --workpath build/pyinstaller \
+            --specpath build/pyinstaller \
+            --collect-all rpycdec \
+            --collect-all renpy \
+            --collect-all store \
             engines/rpycdec_entry.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\dist\rpycdec-windows-x64.exe --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\dist\rpycdec-windows-x64.exe rpyc decompile --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item THIRD_PARTY_LICENSES.md dist/THIRD_PARTY_LICENSES.md -Force
+          test -s "dist/${{ matrix.decoder_file }}"
+          chmod +x "dist/${{ matrix.decoder_file }}" || true
+          "./dist/${{ matrix.decoder_file }}" --help
+          "./dist/${{ matrix.decoder_file }}" rpyc decompile --help
 
-      - name: Test all supplied Ren'Py 7.8.2 RPYC samples
-        id: test_samples
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          python scripts/test_rpycdec_samples.py dist/rpycdec-windows-x64.exe
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "One or more RPYC samples were not decoded; review the per-file results above."
-          }
-          exit $LASTEXITCODE
-
-      - name: Upload portable decoder only
-        uses: actions/upload-artifact@v7
-        with:
-          name: rpycdec-windows-x64
-          path: |
-            dist/rpycdec-windows-x64.exe
-            dist/THIRD_PARTY_LICENSES.md
-          if-no-files-found: error
-          retention-days: 30
-
-  windows-integration:
-    name: Test Go runner with the portable decoder (Windows)
-    needs: rpycdec-windows-x64
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      UNREN_RPYCDEC: ${{ github.workspace }}\dist\rpycdec-windows-x64.exe
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
+      - name: Validate all supplied RPYC samples
+        shell: bash
+        run: python scripts/test_rpycdec_samples.py "dist/${{ matrix.decoder_file }}"
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -93,69 +109,85 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Download portable RPYC decoder
-        uses: actions/download-artifact@v7
-        with:
-          name: rpycdec-windows-x64
-          path: dist
+      - name: Embed Windows Explorer version information
+        if: matrix.goos == 'windows'
+        shell: bash
+        run: |
+          go install github.com/tc-hib/go-winres@v0.3.3
+          GO_BIN="$(go env GOPATH)/bin"
+          if command -v cygpath >/dev/null 2>&1; then
+            GO_BIN="$(cygpath -u "$GO_BIN")"
+          fi
+          export PATH="$GO_BIN:$PATH"
+          VERSION="$(sed -nE 's/^const version = "([^"]+)".*/\1/p' main.go | head -n 1)"
+          test -n "$VERSION"
+          FILE_VERSION="${VERSION}.0"
+          go-winres make --arch "${{ matrix.goarch }}" --dir . \
+            --file-version "$FILE_VERSION" \
+            --product-version "$FILE_VERSION"
+          test -f "rsrc_windows_${{ matrix.goarch }}.syso"
 
-      - name: Run native Windows Go tests and real decoder integration test
-        shell: pwsh
+      - name: Run Go tests with the matching portable decoder
+        env:
+          UNREN_RPYCDEC: ${{ github.workspace }}/dist/${{ matrix.decoder_file }}
         run: go test ./... -count=1 -v
 
-  build:
-    name: Test and compile all platforms
-    needs: rpycdec-windows-x64
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+      - name: Build matching UnRen-Go executable
+        shell: bash
+        run: |
+          CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
+            go build -trimpath -ldflags="-s -w" \
+            -o "dist/${{ matrix.go_file }}" .
+          test -s "dist/${{ matrix.go_file }}"
 
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
+      - name: Verify Windows Explorer version information
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: |
+          $versionLine = Select-String -Path "main.go" -Pattern '^const version = "([^"]+)"' | Select-Object -First 1
+          if ($null -eq $versionLine) { throw "Could not read application version from main.go" }
+          $expectedVersion = $versionLine.Matches[0].Groups[1].Value + ".0"
+          & "$env:GITHUB_WORKSPACE/scripts/test_windows_version_info.ps1" `
+            -Path "dist/${{ matrix.go_file }}" `
+            -ExpectedVersion $expectedVersion
 
-      - name: Download portable RPYC decoder
-        uses: actions/download-artifact@v7
-        with:
-          name: rpycdec-windows-x64
-          path: dist
+      - name: Run build artifact configuration tests
+        shell: bash
+        run: python scripts/test_release_artifacts.py
 
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - name: Assemble paired portable package
+        shell: bash
+        run: |
+          mkdir -p package
+          cp "dist/${{ matrix.go_file }}" package/
+          cp "dist/${{ matrix.decoder_file }}" package/
+          cp THIRD_PARTY_LICENSES.md package/
+          cat > package/README-PORTABLE.txt <<'EOF'
+          UnRen-Go portable package
 
-      - name: Show Go version
-        run: go version
+          Both executable files in this folder belong together. Keep the
+          matching rpycdec executable beside the unren-go executable.
 
-      - name: Run Go tests
-        run: go test ./...
+          RPYC/RPYMC decompilation uses the included standalone rpycdec engine
+          first. It does not require a system Python installation or the
+          game's Python runtime. The bundled unrpyc fallback is still used
+          when needed and requires a compatible Python runtime inside the game.
 
-      - name: Run Python tests
-        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          RPA extraction requires the game's bundled Python runtime.
 
-      - name: Build all supported platforms
-        run: bash ./build.sh
+          On Linux and macOS, after extracting this ZIP, run chmod +x on both
+          executable files if the archive tool did not preserve executable
+          permissions.
 
-      - name: Upload build artifacts
+          The Windows UnRen-Go executable includes file version, product
+          version, product name, description, and copyright information in
+          its Explorer file properties.
+          EOF
+
+      - name: Upload this platform's paired ZIP artifact
         uses: actions/upload-artifact@v7
         with:
-          name: UnRen-Go-${{ github.ref_name }}-${{ github.sha }}
-          path: dist/
+          name: UnRen-Go-${{ matrix.target }}
+          path: package/
           if-no-files-found: error
           retention-days: 30
-
-  sample-validation:
-    name: Require all RPYC corpus samples to pass
-    needs: [rpycdec-windows-x64, windows-integration, build]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Fail the workflow when any supplied sample failed
-        env:
-          SAMPLE_TEST_RESULT: ${{ needs.rpycdec-windows-x64.outputs.sample_test_result }}
-        run: |
-          echo "RPYC sample test result: ${SAMPLE_TEST_RESULT:-missing}"
-          if [ "$SAMPLE_TEST_RESULT" != "success" ]; then
-            echo "One or more supplied Ren'Py 7.8.2 RPYC samples failed. Review the per-file results in the decoder job log." >&2
-            exit 1
-          fi
