@@ -60,6 +60,22 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertIn("go test ./... -count=1 -v", workflow)
         self.assertIn("UNREN_RPYCDEC:", workflow)
 
+    def test_python_regression_gate_runs_the_rpycdec_harness_encoding_tests(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        harness = (ROOT / "scripts/test_rpycdec_samples_harness.py").read_text(encoding="utf-8")
+        sample_test = (ROOT / "scripts/test_rpycdec_samples.py").read_text(encoding="utf-8")
+        self.assertIn("scripts/test_rpycdec_samples_harness.py", workflow)
+        self.assertIn("PYTHONIOENCODING", sample_test)
+        self.assertIn("utf-8:backslashreplace", sample_test)
+        self.assertIn("format_diagnostic", sample_test)
+        self.assertIn("test_subprocess_receives_utf8_environment", harness)
+        self.assertIn("test_failure_diagnostic_is_bounded", harness)
+
+    def test_portable_decoder_entrypoint_forces_utf8_console_streams(self):
+        entrypoint = (ROOT / "engines" / "rpycdec_entry.py").read_text(encoding="utf-8")
+        self.assertIn('reconfigure(encoding="utf-8", errors="backslashreplace")', entrypoint)
+        self.assertIn("configure_utf8_streams()", entrypoint)
+
     def test_go_winres_uses_the_supported_input_flag(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         build = (ROOT / "build.sh").read_text(encoding="utf-8")

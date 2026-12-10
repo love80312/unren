@@ -71,8 +71,8 @@ the resource configuration source.
 
 Each native platform job performs the following steps:
 
-1. Run the cross-platform Python safety and fallback regression gate before
-   starting any native package build.
+1. Run the cross-platform Python safety, fallback, and harness regression gate
+   before starting any native package build.
 2. Build the standalone decoder with PyInstaller `6.22.3` from the pinned
    `rpycdec` revision
    `cnfatal/rpycdec@3be3068c4ff1c321027a90763bf3b2a7b2a738ac`.
@@ -85,6 +85,16 @@ Each native platform job performs the following steps:
 6. Build the matching native Go executable. On Windows, embed and verify its
    separate VERSIONINFO resource. Upload both executables and the license
    notice together as `UnRen-Go-<platform>`.
+
+The PyInstaller entry point explicitly configures stdout and stderr as UTF-8
+with `backslashreplace`; the sample harness also sets `PYTHONUTF8=1` and
+`PYTHONIOENCODING=utf-8:backslashreplace` for decoder subprocesses. This is
+important on Windows, where a non-interactive process may otherwise use an
+ANSI code page such as CP1252. An unrepresentable AST string could make the
+`dump` command fail while writing its console output even when source
+reconstruction succeeds. Failure diagnostics are bounded and use escaped
+fallback characters so reporting one error cannot raise a second encoding
+exception.
 
 The sample checks require an AST dump to complete and the decompiled output to
 be a non-empty UTF-8 source file without NUL bytes. They are stronger than an

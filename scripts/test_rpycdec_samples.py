@@ -8,6 +8,7 @@ The latter requires matching SDK versions and is deliberately not claimed here.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_DIR = ROOT / "未能解"
+MAX_DIAGNOSTIC_CHARS = 12_000
 EXPECTED_SAMPLE_NAMES = (
     "TOH_Characters.rpyc",
     "TOH_Characters_Screen.rpyc",
@@ -37,10 +39,52 @@ EXPECTED_SAMPLE_NAMES = (
 )
 
 
-def run_command(command: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str]:
+def decoder_environment() -> dict[str, str]:
+    """Use deterministic UTF-8 streams for the frozen Python decoder on Windows.
+
+    The rpycdec `dump` command can emit non-ASCII AST values. When stdout is a
+    pipe, Windows Python may otherwise select the system ANSI code page (for
+    example cp1252), causing UnicodeEncodeError even though the RPYC is valid.
+    """
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8:backslashreplace"
+    return env
+
+
+def configure_console() -> None:
+    """Prevent a diagnostic containing replacement characters from hiding a failure."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(errors="backslashreplace")
+            except (OSError, ValueError):
+                pass
+
+
+def format_diagnostic(output: str, limit: int = MAX_DIAGNOSTIC_CHARS) -> str:
+    """Keep both ends of a failure report without dumping megabytes to Actions."""
+    value = output.strip()
+    if len(value) <= limit:
+        return value
+    head = limit // 2
+    tail = limit - head
+    omitted = len(value) - limit
+    return (
+        value[:head]
+        + f"\n... <省略 {omitted} 個字元；保留輸出開頭與結尾> ...\n"
+        + value[-tail:]
+    )
+
+
+def run_command(
+    command: list[str], cwd: Path, timeout: int = 120
+) -> tuple[int, str]:
     result = subprocess.run(
         command,
         cwd=str(cwd),
+        env=decoder_environment(),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -52,7 +96,35 @@ def run_command(command: list[str], cwd: Path, timeout: int = 120) -> tuple[int,
     return result.returncode, result.stdout
 
 
+def validate_utf8_subprocess() -> tuple[bool, str]:
+    """Prove that the child Python process receives UTF-8 stream settings."""
+    probe = (
+        "import os, sys\n"
+        "print('encoding=' + str(sys.stdout.encoding))\n"
+        "print('io=' + os.environ.get('PYTHONIOENCODING', ''))\n"
+        "print('unicode=繁體中文-日本語-\\ufffd')\n"
+    )
+    try:
+        code, output = run_command([sys.executable, "-c", probe], ROOT, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    ok = (
+        code == 0
+        and "encoding=utf-8" in output.lower()
+        and "io=utf-8:backslashreplace" in output.lower()
+        and "繁體中文-日本語-\ufffd" in output
+    )
+    return ok, format_diagnostic(output)
+
+
 def main() -> int:
+    configure_console()
+    utf8_ok, utf8_detail = validate_utf8_subprocess()
+    if not utf8_ok:
+        print("[FAIL] UTF-8 subprocess output preflight: " + utf8_detail, file=sys.stderr)
+        return 2
+    print("[PASS] UTF-8 subprocess output preflight")
+
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", type=Path, help="path to the built rpycdec executable")
     args = parser.parse_args()
@@ -96,7 +168,7 @@ def main() -> int:
                 dump_ok = dump_code == 0 and bool(dump_output.strip())
                 checks.append(
                     f"AST dump={'yes' if dump_ok else 'no'}"
-                    f" ({len(dump_output.encode('utf-8'))} chars)"
+                    f" ({len(dump_output.encode('utf-8'))} bytes)"
                 )
                 if not dump_ok:
                     ok = False
@@ -160,7 +232,7 @@ def main() -> int:
                 status = "FAIL"
             print(f"[{status}] {sample.name} ({sample.stat().st_size} bytes): " + "; ".join(checks))
             if not ok and failure_output:
-                print(failure_output.strip())
+                print(format_diagnostic(failure_output))
 
     print(f"\nSUMMARY: {passed}/{len(samples)} passed; {failed} failed")
     print("NOTE: passing verifies successful AST dump and non-empty UTF-8 source generation;")
