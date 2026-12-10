@@ -14,8 +14,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  validate-python-regressions:
+    name: Validate RPA and RPYC Python safety tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Compile Python sources
+        run: >
+          python -m py_compile files/python/rpatool.py files/python/rpa.py
+          files/python/safe_install.py scripts/*.py
+
+      - name: Run RPA archive safety tests
+        run: python scripts/test_archive_safety.py
+
+      - name: Run RPA no-overwrite policy tests
+        run: python scripts/test_rpa_install_policy.py
+
+      - name: Run unrpyc fallback and slot detection tests
+        run: python scripts/test_unrpyc_autodetect.py
+
+      - name: Run embedded Python import-path tests
+        run: python scripts/test_unrpyc_sys_path.py
+
   build-package:
     name: Build ${{ matrix.target }} package
+    needs: validate-python-regressions
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +161,7 @@ jobs:
             -Path "dist/${{ matrix.decoder_file }}" `
             -ExpectedVersion $expectedVersion
 
-      - name: Validate all supplied RPYC samples
+      - name: Validate supplied RPYC samples and AST dumps
         shell: bash
         run: python scripts/test_rpycdec_samples.py "dist/${{ matrix.decoder_file }}"
 
@@ -211,7 +242,8 @@ jobs:
           game's Python runtime. The bundled unrpyc fallback is attempted
           when needed and requires a compatible Python runtime inside the game.
 
-          RPA extraction requires the game's bundled Python runtime.
+          RPA extraction requires the game's bundled Python runtime. Existing
+          loose files are not overwritten by extracted archive members.
 
           On Linux and macOS, after extracting this ZIP, run chmod +x on both
           executable files if the archive tool did not preserve executable
@@ -221,7 +253,7 @@ jobs:
           Chinese VERSIONINFO. FileVersion and ProductVersion are based on the
           number of Git commits reachable from the packaged source revision.
           Explorer Properties > Details also shows product names, descriptions,
-          original filenames, company, copyright, and comments.
+          original filenames, company, copyright, and comments fields.
           EOF
 
       - name: Upload this platform's paired ZIP artifact
