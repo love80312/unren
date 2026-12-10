@@ -37,26 +37,9 @@ func main() {
 		clean       bool
 	)
 
+	// Keep command-line help and recovery-menu option 2 identical.
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "UnRen-Go v%s\n", version)
-		fmt.Fprintf(os.Stderr, "用法：%s [選項] [遊戲目錄]\n\n", filepath.Base(os.Args[0]))
-		fmt.Fprintln(os.Stderr, "一般選項：")
-		fmt.Fprintln(os.Stderr, "  -h, --help       顯示此說明訊息")
-		fmt.Fprintln(os.Stderr, "  -v, --version    顯示版本資訊")
-		fmt.Fprintln(os.Stderr, "\n動作：")
-		fmt.Fprintln(os.Stderr, "  -e, --extract    解包 RPA 壓縮檔")
-		fmt.Fprintln(os.Stderr, "  -d, --decompile  反編譯 RPYC／RPYMC 檔案")
-		fmt.Fprintln(os.Stderr, "  -a, --all        執行全部作業（解包、反編譯、套用便利功能）")
-		fmt.Fprintln(os.Stderr, "\n修補項目：")
-		fmt.Fprintln(os.Stderr, "  --console        啟用開發者主控台（SHIFT+O）與選單（SHIFT+D）")
-		fmt.Fprintln(os.Stderr, "  --quicksave      啟用快速存檔（F5）與快速讀檔（F9）")
-		fmt.Fprintln(os.Stderr, "  --skip           強制啟用略過未讀內容")
-		fmt.Fprintln(os.Stderr, "  --rollback       啟用回滾與滾輪對話操作")
-		fmt.Fprintln(os.Stderr, "\n進階：")
-		fmt.Fprintln(os.Stderr, "  --clean          成功解包／反編譯後刪除已成功處理的原始檔案")
-		fmt.Fprintln(os.Stderr, "\n範例：")
-		fmt.Fprintf(os.Stderr, "  %s -e -d /path/to/game\n", filepath.Base(os.Args[0]))
-		fmt.Fprintf(os.Stderr, "  %s --all --clean .\n", filepath.Base(os.Args[0]))
+		writeDetailedHelp(os.Stderr)
 	}
 
 	flag.BoolVar(&showVersion, "version", false, "顯示版本")

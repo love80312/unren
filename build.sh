@@ -59,7 +59,7 @@ if [[ "$needs_windows_resource" == true ]]; then
 
     FILE_VERSION="${VERSION}.0"
     echo "Generating Windows VERSIONINFO resources (${FILE_VERSION})..."
-    go-winres make --arch amd64,arm64 --dir . \
+    go-winres make --in winres/winres.json --arch amd64,arm64 \
         --file-version "$FILE_VERSION" \
         --product-version "$FILE_VERSION"
     test -f rsrc_windows_amd64.syso

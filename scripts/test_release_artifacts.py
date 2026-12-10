@@ -28,8 +28,8 @@ class ReleaseArtifactTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("decoder_file:", workflow)
         self.assertIn("go_file:", workflow)
-        self.assertIn("cp \"dist/${{ matrix.go_file }}\" package/", workflow)
-        self.assertIn("cp \"dist/${{ matrix.decoder_file }}\" package/", workflow)
+        self.assertIn('cp "dist/${{ matrix.go_file }}" package/', workflow)
+        self.assertIn('cp "dist/${{ matrix.decoder_file }}" package/', workflow)
         self.assertIn("name: UnRen-Go-${{ matrix.target }}", workflow)
         self.assertIn("actions/upload-artifact@v7", workflow)
 
@@ -39,11 +39,18 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertIn("go test ./... -count=1 -v", workflow)
         self.assertIn("UNREN_RPYCDEC:", workflow)
 
+    def test_go_winres_uses_the_supported_input_flag(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        build = (ROOT / "build.sh").read_text(encoding="utf-8")
+        for source in (workflow, build):
+            self.assertIn("go-winres make --in winres/winres.json", source)
+            self.assertNotIn("go-winres make --arch", source)
+            self.assertNotIn("--dir .", source)
+
     def test_windows_version_resource_is_generated_and_verified(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         build = (ROOT / "build.sh").read_text(encoding="utf-8")
         resource = (ROOT / "winres/winres.json").read_text(encoding="utf-8")
-        self.assertIn("go-winres make", workflow)
         self.assertIn("test_windows_version_info.ps1", workflow)
         self.assertIn('Select-String -Path "main.go"', workflow)
         self.assertIn("CompanyName      =", (ROOT / "scripts/test_windows_version_info.ps1").read_text(encoding="utf-8"))
@@ -66,6 +73,13 @@ class ReleaseArtifactTests(unittest.TestCase):
             '"darwin arm64 macos-arm64"',
         ):
             self.assertIn(target, build)
+
+    def test_recovery_help_is_wired_to_the_updated_runtime_help(self):
+        main = (ROOT / "main.go").read_text(encoding="utf-8")
+        help_source = (ROOT / "main_help.go").read_text(encoding="utf-8")
+        self.assertIn("writeDetailedHelp(os.Stderr)", main)
+        for required in ("復原選項", "10) TL 語言切換器", "11) 將桌面存檔", "便攜式 rpycdec"):
+            self.assertIn(required, help_source)
 
 
 if __name__ == "__main__":

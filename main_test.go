@@ -57,3 +57,26 @@ func TestReadInputLineHandlesEmptyEOF(t *testing.T) {
 		t.Fatalf("readInputLine() = (%q, %v), want (empty, true)", value, eof)
 	}
 }
+
+func TestWriteDetailedHelpIncludesRecoveryMenuAndCurrentFeatures(t *testing.T) {
+	var output strings.Builder
+	writeDetailedHelp(&output)
+	got := output.String()
+
+	for _, required := range []string{
+		"復原選項",
+		"2) 顯示本完整說明",
+		"10) TL 語言切換器",
+		"11) 將桌面存檔與 persistent 資料改用 game/saves",
+		"便攜式 rpycdec",
+		"RPA 解包仍需要遊戲內建 Python",
+		"Windows x64",
+		"macOS Apple Silicon ARM64",
+		"UNREN_RPYCDEC",
+		"--clean 必須搭配",
+	} {
+		if !strings.Contains(got, required) {
+			t.Errorf("detailed help is missing %q", required)
+		}
+	}
+}
