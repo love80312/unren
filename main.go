@@ -256,6 +256,10 @@ func validateCleanOptions(clean, extract, decompile, all bool) error {
 	return nil
 }
 
+func supportsLanguageSelectorVersion(major int) bool {
+	return major == 7 || major == 8
+}
+
 func printBanner() {
 	fmt.Println()
 	fmt.Println("     __  __      ____               __          __")
@@ -304,7 +308,7 @@ func printMenu() {
 	fmt.Println("    7) 啟用快速存檔與快速讀檔（F5／F9）")
 	fmt.Println("    8) 強制啟用略過未讀內容")
 	fmt.Println("    9) 啟用回滾與滾輪操作")
-	fmt.Println("   10) 啟用 TL 語言切換器（滑鼠移入展開／F6）")
+	fmt.Println("   10) TL 語言切換器（主選單限定；Ren'Py 7/8）")
 	fmt.Println("   11) 將存檔位置改為 GAME/saves（單一位置）")
 	fmt.Println()
 }
@@ -531,13 +535,21 @@ func handleEnableRollback(game *detector.GameInfo) bool {
 
 func handleEnableLanguageSelector(game *detector.GameInfo) bool {
 	fmt.Println("  建立 TL 語言切換器...")
+	languageVersion := detector.ExplicitRenPyVersion(game)
+	if !supportsLanguageSelectorVersion(languageVersion) {
+		fmt.Println("    ! 無法從版本中繼資料確認 Ren'Py 7.x／8.x；此功能不猜測版本，已略過。")
+		return false
+	}
+
 	p := patcher.New(game.GameDir, nil)
 	if err := p.EnableLanguageSelector(); err != nil {
 		fmt.Printf("    ! 失敗：%v\n", err)
 		return false
 	}
-	fmt.Println("    + 遊戲中按 F6 開啟語言選單")
-	fmt.Println("    + 自動列出 game/tl/ 內現有的語言資料夾")
+	fmt.Printf("    + 版本中繼資料確認：Ren'Py %d.x\n", languageVersion)
+	fmt.Println("    + 語言選擇標籤只在主選單顯示")
+	fmt.Println("    + F6 只在主選單開啟語言選單；進入遊戲後停用")
+	fmt.Println("    + 自動列出 game/tl/ 內已載入的語言資料夾")
 	fmt.Println("    + 不修改原本的 screens.rpy 或 game_menu")
 	return true
 }

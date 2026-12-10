@@ -1,7 +1,6 @@
-# UnRen TL Language Selector
-# Hover the compact top-right language tab to expand "Language (F6)".
-# Click it or press F6 to choose a language found in game/tl/.
-# The original preferences screen and game_menu are not modified.
+# UnRen TL Language Selector for Ren'Py 7.x / 8.x
+# The selector is available only while Ren'Py is in its main-menu context.
+# Both the visible tab and F6 binding disappear after a game is started or loaded.
 
 init 999 python:
     import os as _unren_os
@@ -41,27 +40,30 @@ transform unren_language_button_expand:
 screen unren_language_hotkey():
     default _unren_language_hovered = False
 
-    key "K_F6" action Show("unren_language_menu")
+    # Ren'Py 7/8 sets store.main_menu to True in the main-menu context and
+    # False after starting/loading a game. Fail closed if the flag is absent.
+    if getattr(renpy.store, "main_menu", False):
+        key "K_F6" action Show("unren_language_menu")
 
-    button:
-        at unren_language_button_expand
-        xalign 0.99
-        yalign 0.04
-        padding (10, 7)
-        background "#00000099"
-        hover_background "#263A50DD"
-        hovered SetScreenVariable("_unren_language_hovered", True)
-        unhovered SetScreenVariable("_unren_language_hovered", False)
-        action Show("unren_language_menu")
+        button:
+            at unren_language_button_expand
+            xalign 0.99
+            yalign 0.04
+            padding (10, 7)
+            background "#00000099"
+            hover_background "#263A50DD"
+            hovered SetScreenVariable("_unren_language_hovered", True)
+            unhovered SetScreenVariable("_unren_language_hovered", False)
+            action Show("unren_language_menu")
 
-        hbox:
-            spacing 7
-            xalign 0.5
-            yalign 0.5
+            hbox:
+                spacing 7
+                xalign 0.5
+                yalign 0.5
 
-            text "語" size 18 color "#FFFFFF"
-            if _unren_language_hovered:
-                text "Language (F6)" size 16 color "#FFFFFF"
+                text "語" size 18 color "#FFFFFF"
+                if _unren_language_hovered:
+                    text "Language (F6)" size 16 color "#FFFFFF"
 
 screen unren_language_menu():
     modal True
@@ -79,7 +81,7 @@ screen unren_language_menu():
             spacing 12
 
             label "Select Language"
-            text "Hover over the upper-right language tab or press F6 to open this menu."
+            text "Language selection is available from the main menu only."
             textbutton "Original Text" action [ Language(None), Hide("unren_language_menu") ]
 
             $ _unren_languages = _unren_tl_language_directories()

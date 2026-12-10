@@ -18,7 +18,7 @@ This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine 
 - **Quick Save/Load**: Enable F5/F9 quick save and load hotkeys without assuming a particular `config.underlay` layout.
 - **Skip Unseen Content**: Force-enable skipping of unseen text.
 - **Extended Rollback**: Extend the rollback limit and preserve existing game key bindings; add mouse-wheel-up rollback and mouse-wheel-down dialogue dismissal.
-- **TL Language Selector**: Add an independent, hover-expandable language selector (F6) that lists loaded language subdirectories under `game/tl/` without editing the game's `screens.rpy` or `game_menu`.
+- **TL Language Selector**: Add an independent language selector for Ren'Py 7.x and 8.x. The selector and F6 hotkey are available only in the main-menu context; both are hidden during gameplay. It lists loaded language subdirectories under `game/tl/` without editing the game's `screens.rpy` or `game_menu`.
 - **Single Game-Local Save Location**: Optional patch to make desktop saves and persistent data use only `game/saves`; Ren'Py Sync and all extra save locations are disabled for this option.
 - **Controlled Source Cleanup**: Remove eligible RPA, RPYC, and RPYMC source files only after their respective processing steps succeed.
 - **Output Protection**: Existing `.rpy` files are not overwritten; failed staged outputs are discarded and original `.rpyc` files are retained.
@@ -104,7 +104,7 @@ The interactive menu provides the following operations:
 7. Enable F5/F9 quick save/load hotkeys.
 8. Enable skipping unseen content.
 9. Extend rollback and enable mouse-wheel dialogue controls.
-10. Install the optional hover-expandable TL language selector (F6).
+10. Install the optional TL language selector (Ren'Py 7/8, main menu only).
 11. Use only `game/saves` for desktop saves and persistent data.
 
 Option 3 does not change game convenience settings. Option 4 performs extraction, decompilation, and options 6-9. Option 5 only applies options 6-9. Options 10 and 11 are separate and are not included in options 4 or 5.
@@ -113,13 +113,15 @@ Source cleanup is disabled in interactive mode for safety.
 
 ### TL language selector
 
-Choose option 10 to create `game/unren-language.rpy`. The patch does not rewrite `screens.rpy`, replace the game's `preferences` screen, or edit `game_menu`.
+Choose option 10 to create `game/unren-language.rpy`. This option requires generated `renpy/vc_version.py` metadata that explicitly identifies the game as Ren'Py 7.x or 8.x. Runtime-folder guesses are not accepted for this option. Ren'Py 6.x is intentionally not supported. If the metadata is missing, unsupported, or contradictory, UnRen skips the language-selector patch rather than guessing.
 
-During gameplay, a compact **語** tab remains near the upper-right corner while Ren'Py overlays are active. Hovering expands it to **Language (F6)**; click it or press **F6** to open the independent language menu. The selector scans `config.gamedir/tl/` and lists only existing direct subdirectories that Ren'Py reports through the public `renpy.known_languages()` API. Choosing **原始語言** switches back to the game's source language; choosing a folder uses its name as the Ren'Py language identifier. It does not mutate Ren'Py's internal translator registry.
+The language tab appears only in Ren'Py's main-menu context. Clicking it or pressing **F6** opens the language menu. After a new game is started or a save is loaded, Ren'Py changes its built-in `main_menu` state to `False`; the tab and the F6 binding are then absent. Language switching is therefore unavailable during story playback and from the in-game pause menu. Menus opened from the main menu, such as Preferences, remain within the main-menu context and can still use the selector.
+
+The selector uses Ren'Py 7/8's built-in `main_menu` state as its gate. It does not rewrite `screens.rpy`, replace the game's `preferences` screen, or edit `game_menu`. It adds an independent overlay screen instead of depending on each game's menu layout. If a game suppresses overlay screens while displaying its main menu, the tab and F6 entry point may not appear; UnRen does not force-edit the game's own menus to work around that restriction.
+
+The selector scans `config.gamedir/tl/` and lists only existing direct subdirectories that Ren'Py reports through the public `renpy.known_languages()` API. Choosing **Original Text** switches back to the game's source language; choosing a folder uses its name as the Ren'Py language identifier. It uses the native `Language()` action and does not mutate Ren'Py's internal translator registry.
 
 The selector does not create translations or translate any text. A language folder must already exist under `game/tl/` and contain usable Ren'Py translation files for the language to have an effect. The game must be restarted after adding or changing translation files so Ren'Py can load them.
-
-The visible button and F6 hotkey are provided by an overlay screen. A game that suppresses overlay screens in a particular context may hide both entry points in that context; the original preferences screen remains untouched.
 
 ### Single game-local save directory
 
@@ -168,7 +170,7 @@ The patch deliberately clears every entry in `config.extra_savedirs`, not only R
 | `--help` | `-h` | Show help and usage. |
 | `--version` | `-v` | Show version information. |
 
-The F6 language selector and single game-local save patch are currently interactive-menu operations and are not part of `--all`.
+The TL language selector and single game-local save patch are currently interactive-menu operations and are not part of `--all`.
 
 `--clean` must be used together with `--extract`, `--decompile`, or `--all`. It does not start an extraction or decompilation operation by itself; invalid combinations are rejected before game detection.
 
