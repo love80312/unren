@@ -96,7 +96,8 @@ jobs:
         run: |
           version_args=()
           if [[ "${{ matrix.goos }}" == "windows" ]]; then
-            version_args+=(--version-file build/rpycdec-version-info.txt)
+            # PyInstaller resolves --version-file relative to --specpath.
+            version_args+=(--version-file ../rpycdec-version-info.txt)
           fi
           python -m PyInstaller --clean --noconfirm --onefile --console \
             --name "${{ matrix.decoder_stem }}" \
