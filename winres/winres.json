@@ -1,0 +1,36 @@
+{
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "0.0.6.0",
+          "product_version": "0.0.6.0"
+        },
+        "info": {
+          "0409": {
+            "CompanyName": "UnRen-Go Project",
+            "FileDescription": "UnRen-Go - Ren'Py Game Utility",
+            "FileVersion": "0.0.6.0",
+            "InternalName": "unren-go",
+            "LegalCopyright": "Copyright (C) 2026 UnRen-Go contributors",
+            "OriginalFilename": "unren-go.exe",
+            "ProductName": "UnRen-Go",
+            "ProductVersion": "0.0.6.0",
+            "Comments": "Cross-platform Ren'Py game utility"
+          },
+          "0404": {
+            "CompanyName": "UnRen-Go 專案",
+            "FileDescription": "UnRen-Go｜Ren'Py 遊戲工具",
+            "FileVersion": "0.0.6.0",
+            "InternalName": "unren-go",
+            "LegalCopyright": "Copyright © 2026 UnRen-Go contributors",
+            "OriginalFilename": "unren-go.exe",
+            "ProductName": "UnRen-Go",
+            "ProductVersion": "0.0.6.0",
+            "Comments": "跨平台 Ren'Py 遊戲工具"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build UnRen-Go for all supported platforms.
-# The GitHub Actions workflow uploads the generated binaries as an artifact.
+# Cross-compile the UnRen-Go application for the supported 64-bit targets.
+# The Actions workflow additionally builds and pairs a native rpycdec decoder
+# for each target. This script builds the Go executable set only.
 
 set -Eeuo pipefail
 
@@ -12,19 +13,61 @@ TARGETS=(
     "windows amd64 windows-x64.exe"
     "windows arm64 windows-arm64.exe"
     "linux amd64 linux-x64"
-    "linux 386 linux-x86"
     "linux arm64 linux-arm64"
-    "linux arm linux-arm"
     "darwin amd64 macos-x64"
     "darwin arm64 macos-arm64"
 )
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
 mkdir -p "$OUTPUT_DIR"
 
-# Remove previous outputs so stale binaries cannot be uploaded after a partial build.
+# Remove stale output before compiling so a partial build cannot be mistaken
+# for a complete platform set.
 rm -f "$OUTPUT_DIR"/"$BINARY_NAME"-*
 
-echo "Building UnRen-Go for all supported platforms..."
+# Windows executables need a VERSIONINFO resource for Explorer's Details tab.
+# go-winres generates architecture-specific .syso files that the Go compiler
+# embeds automatically. The files are removed when this script exits.
+needs_windows_resource=false
+for target in "${TARGETS[@]}"; do
+    read -r goos _ _ <<< "$target"
+    if [[ "$goos" == "windows" ]]; then
+        needs_windows_resource=true
+        break
+    fi
+done
+
+cleanup_resources() {
+    rm -f "$ROOT_DIR"/rsrc_windows_*.syso
+}
+trap cleanup_resources EXIT
+
+if [[ "$needs_windows_resource" == true ]]; then
+    VERSION="$(sed -nE 's/^const version = "([^"]+)".*/\1/p' main.go | head -n 1)"
+    if [[ -z "$VERSION" ]]; then
+        echo "ERROR: Could not read the application version from main.go." >&2
+        exit 1
+    fi
+
+    go install github.com/tc-hib/go-winres@v0.3.3
+    GO_BIN="$(go env GOPATH)/bin"
+    if command -v cygpath >/dev/null 2>&1; then
+        GO_BIN="$(cygpath -u "$GO_BIN")"
+    fi
+    export PATH="$GO_BIN:$PATH"
+
+    FILE_VERSION="${VERSION}.0"
+    echo "Generating Windows VERSIONINFO resources (${FILE_VERSION})..."
+    go-winres make --arch amd64,arm64 --dir . \
+        --file-version "$FILE_VERSION" \
+        --product-version "$FILE_VERSION"
+    test -f rsrc_windows_amd64.syso
+    test -f rsrc_windows_arm64.syso
+    echo
+fi
+
+echo "Building UnRen-Go for supported 64-bit platforms..."
 echo
 
 for target in "${TARGETS[@]}"; do
@@ -32,7 +75,6 @@ for target in "${TARGETS[@]}"; do
     output="$OUTPUT_DIR/$BINARY_NAME-$suffix"
 
     echo "Building $output ($goos/$goarch)..."
-
     if ! env CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
         go build -trimpath -ldflags="-s -w" -o "$output" .; then
         rm -f "$output"
@@ -46,5 +88,5 @@ for target in "${TARGETS[@]}"; do
 done
 
 echo "Build completed successfully."
-echo "Generated binaries:"
+echo "Generated Go binaries:"
 ls -lh "$OUTPUT_DIR"

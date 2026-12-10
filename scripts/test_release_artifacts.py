@@ -2,26 +2,71 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+SUPPORTED_TARGETS = (
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64",
+    "macos-x64",
+    "macos-arm64",
+)
 
 
 class ReleaseArtifactTests(unittest.TestCase):
-    def test_windows_x86_is_not_a_build_target_but_linux_x86_remains(self):
-        build = (ROOT / "build.sh").read_text(encoding="utf-8")
-        self.assertNotIn("windows 386 windows-x86.exe", build)
-        self.assertIn("linux 386 linux-x86", build)
-
-    def test_decoder_artifact_does_not_upload_sample_report(self):
+    def test_release_matrix_contains_only_supported_64_bit_targets(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertNotIn("rpycdec-sample-test.txt", workflow)
-        self.assertIn("dist/rpycdec-windows-x64.exe", workflow)
-        self.assertIn("dist/THIRD_PARTY_LICENSES.md", workflow)
+        build = (ROOT / "build.sh").read_text(encoding="utf-8")
+        for target in SUPPORTED_TARGETS:
+            self.assertIn(target, workflow)
+        self.assertNotIn("target: linux-x86\n", workflow)
+        self.assertNotIn("target: linux-arm\n", workflow)
+        self.assertNotIn('"linux 386 linux-x86"', build)
+        self.assertNotIn('"linux arm linux-arm"', build)
+        self.assertNotIn("windows-x86", build)
 
-    def test_sample_validator_prints_results_without_report_file(self):
-        script = (ROOT / "scripts/test_rpycdec_samples.py").read_text(encoding="utf-8")
-        self.assertNotIn("--report", script)
-        self.assertNotIn("write_text", script)
-        self.assertIn("SUMMARY:", script)
+    def test_every_package_contains_a_matching_decoder_and_go_binary(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("decoder_file:", workflow)
+        self.assertIn("go_file:", workflow)
+        self.assertIn("cp \"dist/${{ matrix.go_file }}\" package/", workflow)
+        self.assertIn("cp \"dist/${{ matrix.decoder_file }}\" package/", workflow)
+        self.assertIn("name: UnRen-Go-${{ matrix.target }}", workflow)
+        self.assertIn("actions/upload-artifact@v7", workflow)
+
+    def test_each_native_package_runs_decoder_samples_and_go_integration_tests(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/test_rpycdec_samples.py", workflow)
+        self.assertIn("go test ./... -count=1 -v", workflow)
+        self.assertIn("UNREN_RPYCDEC:", workflow)
+
+    def test_windows_version_resource_is_generated_and_verified(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        build = (ROOT / "build.sh").read_text(encoding="utf-8")
+        resource = (ROOT / "winres/winres.json").read_text(encoding="utf-8")
+        self.assertIn("go-winres make", workflow)
+        self.assertIn("test_windows_version_info.ps1", workflow)
+        self.assertIn('Select-String -Path "main.go"', workflow)
+        self.assertIn("CompanyName      =", (ROOT / "scripts/test_windows_version_info.ps1").read_text(encoding="utf-8"))
+        self.assertIn("go-winres make", build)
+        self.assertIn('"ProductName": "UnRen-Go"', resource)
+        self.assertIn('"FileDescription": "UnRen-Go - Ren\'Py Game Utility"', resource)
+        self.assertIn('"FileVersion": "0.0.6.0"', resource)
+        self.assertIn('"0404"', resource)
+        self.assertIn('"LegalCopyright"', resource)
+        self.assertIn('"OriginalFilename"', resource)
+
+    def test_go_build_script_lists_the_six_supported_targets(self):
+        build = (ROOT / "build.sh").read_text(encoding="utf-8")
+        for target in (
+            '"windows amd64 windows-x64.exe"',
+            '"windows arm64 windows-arm64.exe"',
+            '"linux amd64 linux-x64"',
+            '"linux arm64 linux-arm64"',
+            '"darwin amd64 macos-x64"',
+            '"darwin arm64 macos-arm64"',
+        ):
+            self.assertIn(target, build)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)

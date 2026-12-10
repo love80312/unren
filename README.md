@@ -10,7 +10,7 @@ This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine 
 
 - **RPA Extraction**: Extract Ren'Py archives in RPA-2.0, RPA-3.0, and RPA-3.2 formats.
 - **RPYC/RPYMC Decompilation**: Batch-detect `.rpyc` scripts and `.rpymc` compiled modules, try the standalone `rpycdec` backend first; use bundled `unrpyc` as a per-file compatibility fallback when a suitable game Python runtime is available.
-- **Portable Windows x64 RPYC Engine**: The Actions artifact includes `rpycdec-windows-x64.exe`, which carries its own Python runtime and does not require a system Python installation or the game's Python runtime.
+- **Native Portable RPYC Engines**: Windows x64／ARM64, Linux x64／ARM64, and macOS Intel x64／Apple Silicon ARM64 packages include a matching standalone `rpycdec` executable.
 - **Python 2 / Python 3 Fallback**: Retains unrpyc v1.3.2 for Python 2.7 and unrpyc v2.0.2 for Python 3.9 or later. Ren'Py 7 uses Python 2; Ren'Py 8 uses Python 3.
 - **Format-Aware Decoding**: The compiled-script backend detects legacy RPYC and RPC2 containers, tries Slot 1 before Slot 2, and reconstructs the serialized Ren'Py AST.
 - **Game Detection**: Detect Ren'Py game directories and inspect generated version metadata before selecting a fallback Python runtime.
@@ -28,54 +28,58 @@ This is the personal `gofix_2` branch. It provides RPA extraction, multi-engine 
 ### Requirements
 
 - Go 1.25.6 or later for building from source.
-- Bash for running the cross-platform build script.
-- A game-bundled Python runtime is needed for RPA extraction and the legacy unrpyc fallback.
-- The portable Windows x64 RPYC backend does not require a separate Python installation or a game-bundled Python runtime.
+- Bash for running the cross-platform Go build script.
+- Python 3.12, PyInstaller 6.22.3, and the pinned `rpycdec` revision for building the standalone decoder.
+- A game-bundled Python runtime is needed for RPA extraction and the legacy `unrpyc` fallback.
+- The matching standalone `rpycdec` executable does not require a separate system Python installation or the game's Python runtime for RPYC/RPYMC decoding.
 
-### Build from source
+### Build the Go executables from source
 
-Build for the current host platform:
-
-```bash
-go build -o unren-go .
-```
-
-Build all supported Go platforms:
+Build all six supported 64-bit targets:
 
 ```bash
 bash ./build.sh
 ```
 
-The current build script generates these Go binaries:
+The script generates these Go binaries in `dist/`:
 
 | Operating System | Architecture | Output |
 |---|---|---|
 | Windows | x64 | `unren-go-windows-x64.exe` |
 | Windows | ARM64 | `unren-go-windows-arm64.exe` |
 | Linux | x64 | `unren-go-linux-x64` |
-| Linux | x86 | `unren-go-linux-x86` |
 | Linux | ARM64 | `unren-go-linux-arm64` |
-| Linux | ARM | `unren-go-linux-arm` |
-| macOS | x64 | `unren-go-macos-x64` |
-| macOS | ARM64 | `unren-go-macos-arm64` |
+| macOS | Intel x64 | `unren-go-macos-x64` |
+| macOS | Apple Silicon ARM64 | `unren-go-macos-arm64` |
 
-Generated Go binaries are placed in `dist/`.
+The script embeds Windows VERSIONINFO resources into both Windows executables. It installs the pinned build-time tool `go-winres` when needed. The generated Windows file properties show product name, file description, file/product version, original filename, and copyright.
 
-### Download GitHub Actions artifacts
+`build.sh` builds the Go application only. The standalone `rpycdec` executable must be built on its target operating system; the Actions workflow performs that native build and pairs it with the matching Go executable.
 
-The personal workflow runs on pushes to `gofix_2` and through manual dispatch.
+### Download the paired platform ZIP
+
+The personal workflow runs on pushes to `gofix_2` and through manual dispatch. Every supported target gets its own Actions artifact:
+
+| Artifact name | Platform |
+|---|---|
+| `UnRen-Go-windows-x64` | Windows x64 |
+| `UnRen-Go-windows-arm64` | Windows ARM64 |
+| `UnRen-Go-linux-x64` | Linux x64 |
+| `UnRen-Go-linux-arm64` | Linux ARM64 |
+| `UnRen-Go-macos-x64` | macOS Intel x64 |
+| `UnRen-Go-macos-arm64` | macOS Apple Silicon ARM64 |
+
+To download:
 
 1. Open the repository's **Actions** tab.
-2. Select the latest **Build (Actions Artifact)** run for `gofix_2`.
-3. Download the `UnRen-Go-gofix_2-<commit-sha>` artifact.
-4. Extract the ZIP.
-5. For portable Windows x64 RPYC decompilation, keep `unren-go-windows-x64.exe` and `rpycdec-windows-x64.exe` in the same directory.
+2. Select the latest **Build (Platform ZIP Artifacts)** run for `gofix_2`.
+3. Download the artifact matching the operating system and CPU architecture.
+4. Extract the ZIP. It contains the matching `unren-go` executable, `rpycdec` executable, `THIRD_PARTY_LICENSES.md`, and `README-PORTABLE.txt`.
+5. Keep the two executable files in the same directory. Do not mix files from different platform packages.
 
-The Windows x64 workflow builds the standalone decoder with a pinned `rpycdec` revision and PyInstaller version. Other platforms currently retain the game-Python/unrpyc fallback and do not yet have a matching standalone RPYC executable.
+On Linux and macOS, run `chmod +x` on both executables after extraction if the ZIP utility did not preserve executable permissions. The workflow builds the decoder and runs the RPYC sample suite and Go integration tests natively on each target platform before uploading it.
 
-The Windows workflow tests the 17 RPYC files under `未能解/` and prints per-file PASS/FAIL results in the decoder job log. The sample files and any sample report are not included in downloadable artifacts. A separate native Windows job runs the Go test suite with the downloaded sidecar and exercises the real `script.rpyc` sample through the Go runner. The overall Actions run fails if sample validation or the Windows integration job fails.
-
-Actions artifacts are retained for 30 days. This workflow does not create GitHub Releases, tags, or release assets. Successful cross-compilation does not replace runtime testing on each target operating system.
+Actions artifacts are retained for 30 days. This workflow does not create GitHub Releases, tags, or release assets. The 32-bit Linux targets (x86 and ARM) are no longer part of the standard build matrix; the supported release packages are the six 64-bit targets listed above.
 
 ## Usage
 
@@ -117,7 +121,7 @@ Choose option 10 to create `game/unren-language.rpy`. This option requires gener
 
 The language tab appears only in Ren'Py's main-menu context. Clicking it or pressing **F6** opens the language menu. After a new game is started or a save is loaded, Ren'Py changes its built-in `main_menu` state to `False`; the tab and the F6 binding are then absent. Language switching is therefore unavailable during story playback and from the in-game pause menu. Menus opened from the main menu, such as Preferences, remain within the main-menu context and can still use the selector.
 
-The selector uses Ren'Py 7/8's built-in `main_menu` state as its gate. It does not rewrite `screens.rpy`, replace the game's `preferences` screen, or edit `game_menu`. It adds an independent overlay screen instead of depending on each game's menu layout. If a game suppresses overlay screens while displaying its main menu, the tab and F6 entry point may not appear; UnRen does not force-edit the game's own menus to work around that restriction.
+The selector uses Ren'Py 7/8's built-in `main_menu` state as its gate. It does not rewrite `screens.rpy`, replace the game's `preferences` screen, or edit `game_menu`. It adds an independent always-shown screen when the Ren'Py version exposes that API, with a fallback to overlay screens on older versions. It does not force-edit the game's own menu layout.
 
 The selector scans `config.gamedir/tl/` and lists only existing direct subdirectories that Ren'Py reports through the public `renpy.known_languages()` API. Choosing **Original Text** switches back to the game's source language; choosing a folder uses its name as the Ren'Py language identifier. It uses the native `Language()` action and does not mutate Ren'Py's internal translator registry.
 
@@ -197,14 +201,14 @@ Batch discovery includes `.rpyc` and `.rpymc`; outputs are written as `.rpy` and
 
 ### Backend order
 
-1. **Portable `rpycdec`**: On Windows x64, UnRen-Go searches for `rpycdec-windows-x64.exe` beside itself. The `UNREN_RPYCDEC` environment variable can override the path. The standalone engine detects legacy RPYC and RPC2 containers, tries Slot 1 (original source) before Slot 2 (translated source), and uses a restricted pickle unpickler.
+1. **Portable `rpycdec`**: UnRen-Go searches for the matching standalone decoder beside itself. The `UNREN_RPYCDEC` environment variable can override the path. The standalone engine detects legacy RPYC and RPC2 containers, tries Slot 1 (original source) before Slot 2 (translated source), and uses a restricted pickle unpickler.
 2. **Bundled `unrpyc` fallback**: If the portable engine fails, UnRen-Go attempts the original bundled unrpyc backend when a compatible Python runtime is available in the game. This fallback is attempted independently for each file.
 
 The legacy fallback uses Python 2.7 for Ren'Py 7 and Python 3.9 or later for Ren'Py 8. Generated `renpy/vc_version.py` metadata is checked first. Runtime directory names are used only as a fallback. If both Python 2 and Python 3 runtimes exist and the Ren'Py major version cannot be determined reliably, UnRen-Go refuses to guess and does not launch an incompatible interpreter.
 
 ### Portable runtime scope
 
-The Actions workflow currently packages the standalone RPYC engine for Windows x64. Keep `unren-go-windows-x64.exe` and `rpycdec-windows-x64.exe` together. No system Python installation is required for RPYC decompilation through this backend. RPA extraction still requires the game's bundled Python runtime. Other operating systems currently use the existing game-Python/unrpyc fallback.
+Each supported platform ZIP contains a native standalone RPYC engine and the matching Go executable. Keep them in the same directory. No system Python installation is required for RPYC/RPYMC decompilation through the standalone backend. RPA extraction still requires the game's bundled Python runtime. The legacy `unrpyc` fallback also requires a compatible game-bundled interpreter.
 
 ### Output and source safety
 
@@ -240,21 +244,22 @@ The embedded Python scripts are extracted into a private temporary directory cre
 
 ## Tests and continuous integration
 
-The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It performs:
+The Actions workflow runs on pushes to `gofix_2` and through manual dispatch. It builds six platform packages on native runners. Each job:
 
-1. A Windows x64 standalone `rpycdec` build and CLI smoke tests.
-2. Per-file decompilation attempts against the pinned set of 17 Ren'Py 7.8.2 RPYC samples.
-3. Native Windows Go tests, including an integration test that invokes the real portable decoder through the Go runner.
-4. Go tests and Python regression tests on Linux.
-5. Cross-platform Go builds for the configured targets.
-6. Artifact upload, including the portable decoder, main Go binaries, and license notices only.
-7. A final validation job that fails the workflow if any sample fails or the Windows integration job does not pass.
+1. Builds the matching standalone `rpycdec` executable with pinned PyInstaller and upstream source versions.
+2. Runs CLI smoke tests and validates the supplied 17 Ren'Py 7.8.2 RPYC samples.
+3. Runs the Go test suite with the matching `rpycdec` sidecar, including real process integration where supported by the test suite.
+4. Builds the matching native Go executable.
+5. Verifies Windows VERSIONINFO fields on Windows targets.
+6. Uploads a paired Actions artifact containing both executables, license notices, and portable usage notes.
 
-Per-file sample results are printed in the decoder job log; no sample report is placed in the downloadable artifacts. See [docs/RPYC_ENGINE.md](docs/RPYC_ENGINE.md) for backend details and test behavior.
+Per-file sample results are printed in each platform job log; no sample report is placed in the downloadable artifacts. See [docs/RPYC_ENGINE.md](docs/RPYC_ENGINE.md) for backend details and test behavior.
 
 ## Version
 
 Current application version: `0.0.6`
+
+Windows Explorer file metadata uses file/product version `0.0.6.0`.
 
 ```bash
 ./unren-go --version
@@ -264,7 +269,8 @@ Current application version: `0.0.6`
 
 - **Original UnRen utility:** [Sam](https://f95zone.to/members/sam.7899/) — the original UnRen 1.0.11d Windows batch script.
 - **RPYC decompiler:** [unrpyc](https://github.com/CensoredUsername/unrpyc) by Yuri K. Schlesner, CensoredUsername, and Jackmcbarn. This branch retains unrpyc v1.3.2 for Python 2 and v2.0.2 for Python 3.
-- **Additional RPYC decoder:** [rpycdec](https://github.com/cnfatal/rpycdec) by cnfatal, pinned to a specific upstream revision for the portable Windows x64 build. Its MIT license is included in `THIRD_PARTY_LICENSES.md`.
+- **Additional RPYC decoder:** [rpycdec](https://github.com/cnfatal/rpycdec) by cnfatal, pinned to a specific upstream revision for all native portable platform builds. Its MIT license is included in `THIRD_PARTY_LICENSES.md`.
+- **Windows VERSIONINFO tooling:** [go-winres](https://github.com/tc-hib/go-winres), used only at build time to embed Explorer file details.
 - **RPA extraction:** [rpatool](https://github.com/Shizmob/rpatool) by Shizmob. This project uses a modified, read-only extraction implementation with additional archive-safety checks. The upstream project is licensed under WTFPL v2.
 - **Ren'Py:** Credit for the Ren'Py engine and archive format goes to Tom Rothamel (renpytom) and the Ren'Py contributors.
 
@@ -275,6 +281,7 @@ This repository does not currently contain a top-level project `LICENSE` file. T
 - The bundled unrpyc source retains its MIT license and copyright notices.
 - The `rpycdec` component is MIT licensed; its license is included in `THIRD_PARTY_LICENSES.md`.
 - The upstream rpatool component is licensed under the WTFPL v2.
+- `go-winres` is used only as a build-time tool and is not incorporated into the distributed executable.
 - Refer to the respective upstream projects for their full license terms and attribution requirements.
 
 Use these tools only with game files and archives that you are authorized to access, extract, or modify.

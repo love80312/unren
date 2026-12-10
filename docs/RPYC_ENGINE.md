@@ -22,29 +22,58 @@ used only to choose the legacy Python fallback. Batch discovery includes both
 `.rpyc` script files and `.rpymc` compiled modules; they are installed as `.rpy`
 and `.rpym` source files respectively.
 
-## Portable Windows x64 package
+## Paired platform packages
 
-The Actions workflow builds `rpycdec-windows-x64.exe` with PyInstaller from the
-pinned upstream revision:
+The Actions workflow creates one downloadable artifact for each supported
+64-bit platform target:
 
-`cnfatal/rpycdec@3be3068c4ff1c321027a90763bf3b2a7b2a738ac` and
-PyInstaller `6.22.3`.
+- Windows x64
+- Windows ARM64
+- Linux x64
+- Linux ARM64
+- macOS Intel x64
+- macOS Apple Silicon ARM64
 
-The final Actions Artifact contains both:
+Each artifact is a paired package containing its matching `unren-go` binary,
+its native standalone `rpycdec` executable, and `THIRD_PARTY_LICENSES.md`.
+The decoder is built by PyInstaller on a native runner for that operating
+system and architecture; it is not cross-compiled from Windows. This avoids
+shipping a Windows executable inside a Linux or macOS package.
 
-- `unren-go-windows-x64.exe`
-- `rpycdec-windows-x64.exe`
+The platform-specific decoder names are selected by `runner.findPortableRPYCDecoder`.
+The Windows ARM64 and Linux ARM64 packages use the generic adjacent names
+`rpycdec.exe` and `rpycdec`, respectively. Other targets use their explicit
+platform names. `UNREN_RPYCDEC` can override the selected executable path.
 
-Keep both files in the same directory. The standalone decoder embeds its own
-Python runtime and does not require a separate Python installation or the
-Ren'Py game's Python runtime. `UNREN_RPYCDEC` can override the executable path.
-The final artifact also includes `THIRD_PARTY_LICENSES.md`.
+The standalone decoder embeds its own Python runtime and does not require a
+separate Python installation or the Ren'Py game's Python runtime. RPA
+extraction still requires the game's bundled Python runtime. If the standalone
+engine fails, the bundled `unrpyc` fallback also requires a compatible
+interpreter inside the game.
 
-The Windows x64 workflow packages the standalone backend. The Windows x86 Go
-binary is intentionally not built or included because the bundled portable
-RPYC decoder is x64-only. Linux x86 and the other configured targets remain.
-Other platforms retain the existing game-Python/unrpyc path until matching
-native portable engines are built and tested.
+## Build and validation
+
+Each native platform job performs the following steps:
+
+1. Build the standalone decoder with PyInstaller `6.22.3` from the pinned
+   `rpycdec` revision
+   `cnfatal/rpycdec@3be3068c4ff1c321027a90763bf3b2a7b2a738ac`.
+2. Run the decoder CLI smoke tests and validate every supplied sample under
+   `未能解/` (currently 17 Ren'Py 7.8.2 RPYC samples).
+3. Run the Go test suite with `UNREN_RPYCDEC` pointing to that native decoder,
+   exercising the actual sidecar integration on the same operating system.
+4. Build the matching native Go executable and upload the two executables
+   together with the license notice as `UnRen-Go-<platform>`.
+
+The sample files and sample reports are not included in downloadable
+artifacts. Per-file PASS/FAIL results are printed in the relevant Actions job
+log. Actions artifacts are retained for 30 days. This workflow does not create
+GitHub Releases, tags, or release assets.
+
+Windows builds additionally embed a VERSIONINFO resource. The Explorer
+Details tab contains product name, file description, file version, product
+version, original filename, and copyright information. A PowerShell CI test
+checks those fields after the Windows executable is built.
 
 ## Output safety
 
@@ -55,23 +84,7 @@ creation (`O_EXCL`). Existing `.rpy` and `.rpym` files are skipped and cannot be
 replaced by a decoder race. Original `.rpyc` and `.rpymc` files are retained.
 Failed temporary directories are removed.
 
-## Actual sample validation
-
-The Windows Actions job runs `scripts/test_rpycdec_samples.py` against every
-`.rpyc` file under `未能解/` (currently 17 supplied Ren'Py 7.8.2 samples). It
-prints a PASS/FAIL line for each file and a final summary in the decoder job
-log. The test remains a required CI gate, but it does not generate or upload a
-sample report. The user-facing artifacts contain only the portable decoder,
-license notices, and configured Go binaries. A final validation job fails the
-overall Actions workflow if any sample failed.
-
-The source sample files are not included in the downloadable artifacts; they
-remain in the repository and are consumed by the Windows workflow. A separate
-native Windows job also runs the actual Go runner against `script.rpyc` with the
-downloaded portable executable, covering backend discovery, process
-invocation, staging, validation, and final output installation.
-
 ## Third-party license
 
 The pinned rpycdec project is MIT licensed. Its copyright and license text are
-included in `THIRD_PARTY_LICENSES.md`.
+included in `THIRD_PARTY_LICENSES.md` in every platform package.
