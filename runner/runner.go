@@ -102,7 +102,8 @@ func (r *Runner) findPython() (string, string, bool, error) {
 	if runtime.GOOS == "darwin" {
 		macExePath := filepath.Join(filepath.Dir(filepath.Dir(libDir)), "MacOS", "python")
 		if _, err := os.Stat(macExePath); err == nil {
-			return macExePath, libDir, r.GameInfo.RenPyVersion >= 8, nil
+			isPy3 := r.GameInfo.RenPyVersion >= 8
+			return macExePath, r.findPythonLib(libDir, isPy3), isPy3, nil
 		}
 	}
 
@@ -153,7 +154,8 @@ func (r *Runner) findPython() (string, string, bool, error) {
 		for _, pyDir := range group {
 			pythonExe := r.getPythonExe(pyDir)
 			if pythonExe != "" {
-				return pythonExe, r.findPythonLib(pyDir), strings.Contains(filepath.Base(pyDir), "py3") || strings.Contains(filepath.Base(pyDir), "python3"), nil
+				isPy3 := strings.Contains(filepath.Base(pyDir), "py3") || strings.Contains(filepath.Base(pyDir), "python3")
+				return pythonExe, r.findPythonLib(pyDir, isPy3), isPy3, nil
 			}
 		}
 	}
@@ -272,38 +274,71 @@ func (r *Runner) searchForPython(libDir string) (string, string, bool) {
 		if preferredMajor > 0 && preferredMajor < 8 && major == 3 {
 			continue
 		}
-		return candidate, r.findPythonLib(filepath.Dir(candidate)), major == 3
+		return candidate, r.findPythonLib(filepath.Dir(candidate), major == 3), major == 3
 	}
 	return "", "", false
 }
 
-func (r *Runner) findPythonLib(pythonHome string) string {
-	entries, err := os.ReadDir(pythonHome)
-	if err != nil {
+// findPythonLib locates the standard library matching the interpreter. Ren'Py 8
+// (and most of Ren'Py 7) keeps it beside the platform directory, for example
+// lib/python3.9 next to lib/py3-windows-x86_64, not inside it. Legacy builds
+// keep it below the interpreter directory.
+func (r *Runner) findPythonLib(pythonHome string, isPy3 bool) string {
+	major := "2"
+	if isPy3 {
+		major = "3"
+	}
+	parent := filepath.Dir(pythonHome)
+	patterns := [][2]string{
+		{pythonHome, "Lib"},
+		{pythonHome, "lib/python" + major + "*"},
+		{pythonHome, "python" + major + "*"}, // also matches lib/ on macOS bundles
+		{parent, "python" + major + "*"},
+	}
+	if !isPy3 {
+		patterns = append(patterns, [2]string{parent, "pythonlib2*"})
+	}
+	// Match names with os.ReadDir so that "[" in a game path is not treated as
+	// a glob metacharacter.
+	for _, pattern := range patterns {
+		dir, name := filepath.Split(filepath.Join(pattern[0], filepath.FromSlash(pattern[1])))
+		entries, err := os.ReadDir(filepath.Clean(dir))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			matched, _ := filepath.Match(strings.ToLower(name), strings.ToLower(entry.Name()))
+			if !matched {
+				continue
+			}
+			candidate := filepath.Join(dir, entry.Name())
+			if entry.IsDir() {
+				if info, err := os.Stat(filepath.Join(candidate, "encodings")); err == nil && info.IsDir() {
+					return candidate
+				}
+			} else if strings.EqualFold(filepath.Ext(candidate), ".zip") {
+				return candidate // zipped standard library
+			}
+		}
+	}
+	return ""
+}
+
+// pythonHomeDir returns the PYTHONHOME value for the located runtime, or "" to
+// let the game's launcher find its own home. For Python 3, a standard library
+// at <home>/lib/pythonX.Y means <home> is the game root, not the exe directory.
+func (r *Runner) pythonHomeDir() string {
+	exeDir := filepath.Dir(r.PythonExe)
+	if !r.IsPython3 {
+		return exeDir
+	}
+	if r.PythonLib == "" {
 		return ""
 	}
-	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(strings.ToLower(entry.Name()), "python") {
-			libPath := filepath.Join(pythonHome, entry.Name())
-			if _, err := os.Stat(filepath.Join(libPath, "encodings")); err == nil {
-				return libPath
-			}
-		}
+	if libDir := filepath.Dir(r.PythonLib); strings.EqualFold(filepath.Base(libDir), "lib") {
+		return filepath.Dir(libDir)
 	}
-	var foundLib string
-	_ = filepath.Walk(pythonHome, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info == nil || !info.IsDir() {
-			return nil
-		}
-		if strings.HasPrefix(strings.ToLower(info.Name()), "python") {
-			if _, err := os.Stat(filepath.Join(path, "encodings")); err == nil {
-				foundLib = path
-				return filepath.SkipAll
-			}
-		}
-		return nil
-	})
-	return foundLib
+	return exeDir
 }
 
 // SetupTempDir creates a private temporary directory and extracts RPA scripts.
@@ -368,7 +403,8 @@ func (r *Runner) Cleanup() {
 // embedded-runtime environment. In particular, stale PYTHONHOME/PYTHONPATH from
 // another installation must not shadow Ren'Py's modules or UnRen's temp package.
 func (r *Runner) getPythonEnv() []string {
-	pythonHome := filepath.Dir(r.PythonExe)
+	exeDir := filepath.Dir(r.PythonExe)
+	pythonHome := r.pythonHomeDir()
 	blocked := map[string]bool{
 		"PYTHONHOME": true, "PYTHONPATH": true, "PYTHONEXECUTABLE": true,
 		"PYTHONUSERBASE": true, "PYTHONSTARTUP": true, "PYTHONINSPECT": true,
@@ -386,8 +422,8 @@ func (r *Runner) getPythonEnv() []string {
 		env = append(env, "PYTHONHOME="+pythonHome)
 	}
 	paths := []string{}
-	if pythonHome != "" {
-		paths = append(paths, pythonHome)
+	if exeDir != "" {
+		paths = append(paths, exeDir)
 	}
 	if r.PythonLib != "" {
 		paths = append(paths, r.PythonLib)
