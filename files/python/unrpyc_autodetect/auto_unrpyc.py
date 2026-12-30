@@ -50,12 +50,17 @@ def _run_core(core_path, args):
     # sys.path. Launch through a tiny Python 2.7/3-compatible bootstrap that
     # explicitly inserts the directory before executing the upstream core.
     bootstrap = (
-        "import os, runpy, sys\n"
+        # Ren'Py 7 runtimes may lack runpy, so execute the core directly.
+        "import os, sys\n"
         "core_path = sys.argv[1]\n"
         "script_dir = os.path.dirname(os.path.abspath(core_path))\n"
         "sys.path.insert(0, script_dir)\n"
         "sys.argv = [core_path] + sys.argv[2:]\n"
-        "runpy.run_path(core_path, run_name='__main__')\n"
+        "__file__ = core_path\n"
+        "handle = open(core_path, 'rb')\n"
+        "source = handle.read()\n"
+        "handle.close()\n"
+        "exec(compile(source, core_path, 'exec'), globals())\n"
     )
     command = [sys.executable, "-O", "-c", bootstrap, core_path] + list(args)
     process = subprocess.Popen(

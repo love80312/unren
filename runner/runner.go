@@ -443,6 +443,16 @@ func (r *Runner) getPythonEnv() []string {
 	if r.PythonLib != "" {
 		paths = append(paths, r.PythonLib)
 	}
+	if !r.IsPython3 && exeDir != "" {
+		// Ren'Py 7 splits its standard library: the platform Lib directory is
+		// partial and the rest is in lib/pythonlib2.7 or lib/python2.7.
+		for _, name := range []string{"pythonlib2.7", "python2.7"} {
+			shared := filepath.Join(filepath.Dir(exeDir), name)
+			if info, err := os.Stat(shared); err == nil && info.IsDir() && shared != r.PythonLib {
+				paths = append(paths, shared)
+			}
+		}
+	}
 	if r.TempDir != "" {
 		// The parent directory is the import root for decompiler/.
 		paths = append(paths, r.TempDir)
