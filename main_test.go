@@ -71,7 +71,7 @@ func TestWriteDetailedHelpIncludesRecoveryMenuAndCurrentFeatures(t *testing.T) {
 		"10) TL 語言切換器",
 		"11) 將桌面存檔與 persistent 資料改用 game/saves",
 		"便攜式 rpycdec",
-		"RPA 解包仍需要遊戲內建 Python",
+		"RPA 解包同樣優先使用遊戲內建 Python",
 		"Windows x64",
 		"macOS Apple Silicon ARM64",
 		"UNREN_RPYCDEC",
@@ -91,7 +91,7 @@ func TestWriteDetailedHelpUsesIndentedParagraphsAndSectionSpacing(t *testing.T) 
 	if !strings.Contains(got, "【目前目錄與復原選項】\n\n　　未指定遊戲目錄時") {
 		t.Fatal("help should separate section headings from indented Chinese paragraphs")
 	}
-	if !strings.Contains(got, "便攜式 rpycdec") || !strings.Contains(got, "它內含獨立執行環境") {
+	if !strings.Contains(got, "便攜式 rpycdec") || !strings.Contains(got, "還原結果較忠實") {
 		t.Fatal("help paragraph should preserve the complete information")
 	}
 	if strings.Contains(got, "程式會先檢查目前所在目錄。若該目錄不是有效的 Ren'Py 遊戲，便會顯示\n") {

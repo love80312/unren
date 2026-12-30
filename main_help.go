@@ -49,10 +49,10 @@ func writeDetailedHelp(w io.Writer) {
 	writeParagraph(w, "注意：選項 10 與 11 只能從互動選單執行，不包含在選項 4、5 或 --all。")
 
 	writeHeading(w, "反編譯引擎與 Python 需求")
-	writeParagraph(w, "反編譯 RPYC／RPYMC 時，程式會優先使用與 unren-go 放在同一資料夾的便攜式 rpycdec。它內含獨立執行環境，不需要另外安裝系統 Python，也不需要遊戲內建 Python。")
-	writeParagraph(w, "如需指定其他解碼器位置，可使用 UNREN_RPYCDEC 環境變數。若 rpycdec 不可用或反編譯失敗，程式才會逐檔嘗試 bundled unrpyc 備援。")
+	writeParagraph(w, "反編譯 RPYC／RPYMC 時，程式優先使用遊戲內建 Python 執行 bundled unrpyc，還原結果較忠實。")
+	writeParagraph(w, "沒有可用的遊戲 Python，或 unrpyc 反編譯失敗時，才改用與 unren-go 放在同一資料夾的便攜式 rpycdec。可用 UNREN_RPYCDEC 環境變數指定其位置。")
 	writeParagraph(w, "unrpyc 備援需要遊戲內建且版本相容的 Python：Ren'Py 7 通常使用 Python 2.7；Ren'Py 8 則使用 Python 3.9 或更新版本。")
-	writeParagraph(w, "若同時找到 Python 2 與 Python 3，卻沒有可確認的 Ren'Py 版本資訊，程式不會任意挑選直譯器。RPA 解包仍需要遊戲內建 Python；rpycdec 只處理 RPYC／RPYMC，不負責 RPA 解包。")
+	writeParagraph(w, "若同時找到 Python 2 與 Python 3，卻沒有可確認的 Ren'Py 版本資訊，程式不會任意挑選直譯器。RPA 解包同樣優先使用遊戲內建 Python，失敗時改用 rpycdec。")
 
 	writeHeading(w, "便攜式 ZIP 平台")
 	writeParagraph(w, "目前提供 Windows x64／ARM64、Linux x64／ARM64、macOS Intel x64，以及 macOS Apple Silicon ARM64。每個平台的 ZIP 都包含相互配對的 unren-go 與 rpycdec。")
@@ -62,7 +62,7 @@ func writeDetailedHelp(w io.Writer) {
 	writeOptionItem(w, "-h, --help", "顯示本說明。")
 	writeOptionItem(w, "-v, --version", "顯示應用程式版本。")
 	writeOptionItem(w, "-e, --extract", "解包 RPA；需要遊戲內建 Python。")
-	writeOptionItem(w, "-d, --decompile", "反編譯 RPYC／RPYMC，並優先使用便攜式 rpycdec。")
+	writeOptionItem(w, "-d, --decompile", "反編譯 RPYC／RPYMC，優先使用 unrpyc，失敗時改用便攜式 rpycdec。")
 	writeOptionItem(w, "-a, --all", "解包、反編譯，再套用選項 6 至 9。")
 	writeOptionItem(w, "-j, --jobs N", "同時反編譯的檔案數，1～8，預設 2；遇到資源不足時改用 1。")
 	writeOptionItem(w, "--console", "啟用開發者主控台與選單。")

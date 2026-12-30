@@ -662,6 +662,13 @@ func (r *Runner) runUnrpycFallback(path, unrpycPath string) ([]byte, error) {
 	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	stagedOutput := filepath.Join(stagingDir, base+stagedOutputExt)
 	finalOutput := strings.TrimSuffix(path, filepath.Ext(path)) + finalOutputExt
+	decompiled, err := os.ReadFile(stagedOutput)
+	if err != nil {
+		return output, fmt.Errorf("無法讀取 unrpyc 輸出：%w", err)
+	}
+	if bytes.Contains(decompiled, []byte("<<<COULD NOT DECOMPILE")) {
+		return output, fmt.Errorf("unrpyc 有無法反編譯的內容")
+	}
 	if err := installStagedRPY(stagedOutput, finalOutput); err != nil {
 		return output, err
 	}
@@ -999,21 +1006,24 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 	})
 
 	var setupMu sync.Mutex
-	prepareUnrpyc := func() error {
+	var setupErr error
+	// prepareUnrpyc sets up once; first is true for the caller that saw it fail,
+	// so a broken interpreter is described a single time.
+	prepareUnrpyc := func() (first bool, err error) {
 		setupMu.Lock()
 		defer setupMu.Unlock()
-		if unrpycReady {
-			return nil
+		if unrpycReady || setupErr != nil {
+			return false, setupErr
 		}
-		if err := r.SetupUnrpyc(); err != nil {
-			return err
+		if setupErr = r.SetupUnrpyc(); setupErr == nil {
+			setupErr = r.CheckPython()
 		}
-		if err := r.CheckPython(); err != nil {
-			return err
+		if setupErr != nil {
+			return true, setupErr
 		}
 		unrpycReady = true
 		unrpycPath = filepath.Join(r.TempDir, "unrpyc.py")
-		return nil
+		return false, nil
 	}
 
 	process := func(job *scriptJob) {
@@ -1029,49 +1039,53 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		}
 		fmt.Fprintf(&job.log, "    + 正在反編譯 \"%s\" - %d bytes\n", baseName, job.size)
 
-		var output []byte
-		if portableDecoder != "" {
-			portableOutput, err := r.runPortableRPYC(job.path)
-			if err == nil {
-				job.ok = true
-				return
-			}
-			output = portableOutput
-			fmt.Fprintf(&job.log, "    ! 便攜式 rpycdec 未能完成 %s。錯誤：%v\n", baseName, err)
-			if len(output) > 0 {
-				fmt.Fprintf(&job.log, "    rpycdec 輸出：\n%s\n", localizeToolOutput(output))
+		// unrpyc goes first: it has produced the more faithful source. rpycdec
+		// covers games without a working interpreter and files unrpyc rejects.
+		if r.PythonExe != "" {
+			if first, err := prepareUnrpyc(); err != nil {
+				if first {
+					fmt.Fprintf(&job.log, "    ! 無法啟動 unrpyc，改用 rpycdec：%v\n", err)
+				}
+			} else {
+				output, err := r.runUnrpycFallback(job.path, unrpycPath)
+				if err == nil {
+					info, statErr := os.Lstat(outputPath)
+					switch {
+					case statErr != nil:
+						err = fmt.Errorf("無法確認反編譯輸出 %s：%w", filepath.Base(outputPath), statErr)
+					case !info.Mode().IsRegular():
+						err = fmt.Errorf("反編譯輸出不是一般檔案：%s", filepath.Base(outputPath))
+					case info.Size() == 0:
+						err = fmt.Errorf("反編譯輸出是空檔：%s", filepath.Base(outputPath))
+					default:
+						job.ok = true
+						return
+					}
+				}
+				fmt.Fprintf(&job.log, "    ! unrpyc 未能完成 %s：%v\n", baseName, err)
+				if len(output) > 0 {
+					fmt.Fprintf(&job.log, "    unrpyc 輸出：\n%s\n", localizeToolOutput(output))
+				}
 			}
 		}
 		if utils.Interrupted() {
 			return
 		}
-		if r.PythonExe == "" {
-			fmt.Fprintf(&job.log, "    - 沒有可用的第二解碼引擎，保留原始檔案：%s\n", baseName)
-			return
-		}
-		if err := prepareUnrpyc(); err != nil {
-			fmt.Fprintf(&job.log, "    - 無法啟動 unrpyc 備援：%v\n", err)
-			return
-		}
-		output, err := r.runUnrpycFallback(job.path, unrpycPath)
-		if err == nil {
-			info, statErr := os.Lstat(outputPath)
-			switch {
-			case statErr != nil:
-				err = fmt.Errorf("無法確認反編譯輸出 %s：%w", filepath.Base(outputPath), statErr)
-			case !info.Mode().IsRegular():
-				err = fmt.Errorf("反編譯輸出不是一般檔案：%s", filepath.Base(outputPath))
-			case info.Size() == 0:
-				err = fmt.Errorf("反編譯輸出是空檔：%s", filepath.Base(outputPath))
-			default:
+		if portableDecoder != "" {
+			output, err := r.runPortableRPYC(job.path)
+			if err == nil {
 				job.ok = true
+				if r.PythonExe != "" {
+					fmt.Fprintf(&job.log, "    ! 已改由 rpycdec 解出，建議檢查：%s\n", filepath.Base(outputPath))
+				}
 				return
 			}
+			fmt.Fprintf(&job.log, "    ! 便攜式 rpycdec 未能完成 %s：%v\n", baseName, err)
+			if len(output) > 0 {
+				fmt.Fprintf(&job.log, "    rpycdec 輸出：\n%s\n", localizeToolOutput(output))
+			}
 		}
-		fmt.Fprintf(&job.log, "    - 反編譯 \"%s\" 失敗：%v\n", baseName, err)
-		if len(output) > 0 {
-			fmt.Fprintf(&job.log, "    unrpyc 輸出：\n%s\n", localizeToolOutput(output))
-		}
+		fmt.Fprintf(&job.log, "    - 反編譯失敗，保留原始檔案：%s\n", baseName)
 	}
 
 	workers := r.Jobs

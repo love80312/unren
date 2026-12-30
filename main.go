@@ -424,17 +424,17 @@ func decompileRPYCFiles(game *detector.GameInfo, clean bool) bool {
 		r.Jobs = n
 	}
 
-	if r.HasPortableRPYCDecoder() {
-		fmt.Println("    優先引擎：便攜式 rpycdec")
-	}
 	if r.HasGamePython() {
 		pyVersion := "Python 2"
 		if r.IsPython3 {
 			pyVersion = "Python 3"
 		}
-		fmt.Printf("    備援引擎：遊戲內建 %s／unrpyc\n", pyVersion)
+		fmt.Printf("    優先引擎：遊戲內建 %s／unrpyc\n", pyVersion)
 	} else {
-		fmt.Println("    備援引擎：未提供遊戲 Python（rpycdec 失敗時不會執行 unrpyc）")
+		fmt.Println("    未提供遊戲 Python，無法使用 unrpyc")
+	}
+	if r.HasPortableRPYCDecoder() {
+		fmt.Println("    備援引擎：便攜式 rpycdec")
 	}
 	fmt.Println()
 	fmt.Println("  搜尋 RPYC／RPYMC 檔案中...")
