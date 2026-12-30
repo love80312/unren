@@ -6,6 +6,11 @@ link publishes a complete staged file atomically where supported; the fallback
 uses exclusive creation so it still cannot replace an existing destination.
 """
 
+# Existing files whose content differs from the archived member. The extractors
+# exit with status 3 when this is not empty, so --clean keeps the archive.
+skipped_different = []
+
+
 def install_without_overwrite(source, destination):
     """Install a completed temp file without replacing the destination.
 
@@ -28,7 +33,10 @@ def install_without_overwrite(source, destination):
         if (not stat.S_ISREG(existing.st_mode) or
                 getattr(existing, "st_nlink", 1) > 1):
             raise ValueError("refusing to overwrite an unsafe existing output path")
-        print("Skipping existing file (not overwritten): {0}".format(destination))
+        import filecmp
+        if not filecmp.cmp(source, destination, shallow=False):
+            skipped_different.append(destination)
+            print("Skipping existing file (not overwritten): {0}".format(destination))
         os.remove(source)
         return False
 

@@ -5,13 +5,16 @@ package runner
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"github.com/unren/unren-go/utils"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/unren/unren-go/detector"
 	"github.com/unren/unren-go/files"
@@ -28,6 +31,13 @@ type Runner struct {
 	// ownsTempDir is true only when this Runner created TempDir itself.
 	// Cleanup must never remove a caller-supplied or game-owned directory.
 	ownsTempDir bool
+	releaseTemp func()
+
+	// Jobs is the number of scripts decompiled at once; values below 2 mean one.
+	Jobs int
+
+	pythonChecked bool
+	pythonErr     error
 }
 
 // NewRunner creates a runner. For RPYC-only tasks a standalone decoder can
@@ -358,6 +368,7 @@ func (r *Runner) SetupTempDir() error {
 	}
 	r.TempDir = tempDir
 	r.ownsTempDir = true
+	r.releaseTemp = utils.TrackTemp(tempDir)
 
 	rpatool, err := files.GetRPATool(r.IsPython3)
 	if err != nil {
@@ -395,6 +406,10 @@ func (r *Runner) Cleanup() {
 		return
 	}
 	_ = os.RemoveAll(r.TempDir)
+	if r.releaseTemp != nil {
+		r.releaseTemp()
+		r.releaseTemp = nil
+	}
 	r.TempDir = ""
 	r.ownsTempDir = false
 }
@@ -490,12 +505,12 @@ func (r *Runner) runPortableRPYC(path string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("無法建立 RPYC 暫存輸出目錄：%w", err)
 	}
-	defer os.RemoveAll(stagingDir)
+	defer utils.TrackTemp(stagingDir)()
 
-	cmd := exec.Command(decoder, "rpyc", "decompile", path, "-o", stagingDir)
+	cmd := utils.Command(decoder, "rpyc", "decompile", path, "-o", stagingDir)
 	cmd.Dir = outDir
 	cmd.Env = cleanPythonEnvironment(os.Environ())
-	output, runErr := cmd.CombinedOutput()
+	output, runErr := combinedOutput(cmd)
 	if runErr != nil {
 		return output, runErr
 	}
@@ -588,7 +603,7 @@ func (r *Runner) runUnrpycFallback(path, unrpycPath string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("無法建立 unrpyc 暫存目錄：%w", err)
 	}
-	defer os.RemoveAll(stagingDir)
+	defer utils.TrackTemp(stagingDir)()
 
 	stagedInput := filepath.Join(stagingDir, filepath.Base(path))
 	source, err := os.Open(path)
@@ -618,10 +633,10 @@ func (r *Runner) runUnrpycFallback(path, unrpycPath string) ([]byte, error) {
 		args = append(args, "--init-offset")
 	}
 	args = append(args, stagedInput)
-	cmd := exec.Command(r.PythonExe, args...)
+	cmd := utils.Command(r.PythonExe, args...)
 	cmd.Dir = stagingDir
 	cmd.Env = r.getPythonEnv()
-	output, runErr := cmd.CombinedOutput()
+	output, runErr := combinedOutput(cmd)
 	if runErr != nil {
 		return output, runErr
 	}
@@ -647,6 +662,7 @@ func (r *Runner) runUnrpycFallback(path, unrpycPath string) ([]byte, error) {
 func localizeToolOutput(output []byte) string {
 	s := string(output)
 	replacer := strings.NewReplacer(
+		"Skipping existing file (not overwritten): ", "略過既有檔案（未覆寫）：",
 		"warning: pickle5 module could not be loaded and Python version is < 3.8,", "警告：無法載入 pickle5 模組，且 Python 版本低於 3.8，",
 		"newer Ren'Py games may fail to unpack!", "較新的 Ren'Py 遊戲可能無法解包！",
 		"if this occurs, fix it by installing pickle5:", "若發生此情況，請安裝 pickle5：",
@@ -695,22 +711,107 @@ func localizeToolOutput(output []byte) string {
 	return replacer.Replace(s)
 }
 
-func runWithLocalizedOutput(cmd *exec.Cmd) ([]byte, error) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if stdout.Len() > 0 {
-		fmt.Print(localizeToolOutput(stdout.Bytes()))
+func combinedOutput(cmd *exec.Cmd) ([]byte, error) {
+	var buffer bytes.Buffer
+	cmd.Stdout = &buffer
+	cmd.Stderr = &buffer
+	err := utils.Run(cmd)
+	return buffer.Bytes(), err
+}
+
+// lineWriter shows child output as it arrives, one translated line at a time.
+type lineWriter struct {
+	mu      *sync.Mutex
+	out     io.Writer
+	pending []byte
+}
+
+func (w *lineWriter) Write(data []byte) (int, error) {
+	w.pending = append(w.pending, data...)
+	for {
+		end := bytes.IndexByte(w.pending, '\n')
+		if end < 0 {
+			return len(data), nil
+		}
+		w.emit(w.pending[:end+1])
+		w.pending = w.pending[end+1:]
 	}
-	if stderr.Len() > 0 {
-		fmt.Fprint(os.Stderr, localizeToolOutput(stderr.Bytes()))
+}
+
+func (w *lineWriter) emit(line []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var done, total int
+	if n, _ := fmt.Sscanf(string(line), "UNREN_PROGRESS %d %d", &done, &total); n == 2 {
+		fmt.Fprintf(w.out, "      進度：%d／%d 個檔案\n", done, total)
+		return
 	}
-	output := make([]byte, 0, stdout.Len()+stderr.Len())
-	output = append(output, stdout.Bytes()...)
-	output = append(output, stderr.Bytes()...)
-	return output, err
+	fmt.Fprint(w.out, localizeToolOutput(line))
+}
+
+func (w *lineWriter) flush() {
+	if len(w.pending) > 0 {
+		w.emit(w.pending)
+		w.pending = nil
+	}
+}
+
+func runWithLocalizedOutput(cmd *exec.Cmd) error {
+	mu := &sync.Mutex{}
+	stdout := &lineWriter{mu: mu, out: os.Stdout}
+	stderr := &lineWriter{mu: mu, out: os.Stderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := utils.Run(cmd)
+	stdout.flush()
+	stderr.flush()
+	return err
+}
+
+// CheckPython verifies once that the game's interpreter can start and import
+// what the extractors need, so a broken runtime is reported a single time.
+func (r *Runner) CheckPython() error {
+	if r.PythonExe == "" {
+		return fmt.Errorf("沒有可用的遊戲 Python 執行環境")
+	}
+	if r.pythonChecked {
+		return r.pythonErr
+	}
+	cmd := utils.Command(r.PythonExe, "-O", "-c", "import encodings, zlib, pickle, tempfile")
+	cmd.Env = r.getPythonEnv()
+	output, err := combinedOutput(cmd)
+	if utils.Interrupted() {
+		return fmt.Errorf("作業已中斷")
+	}
+	r.pythonChecked = true
+	if err != nil {
+		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+		reason := ""
+		for _, line := range lines {
+			if line = strings.TrimSpace(line); strings.Contains(line, "Error") {
+				reason = line
+			}
+		}
+		if reason == "" {
+			reason = strings.TrimSpace(lines[len(lines)-1])
+		}
+		r.pythonErr = fmt.Errorf("遊戲內建 Python 無法啟動（%v）\n      原因：%s\n      直譯器：%s\n      標準函式庫：%q", err, reason, r.PythonExe, r.PythonLib)
+	}
+	return r.pythonErr
+}
+
+// ErrSkippedExisting means the archive was processed, but at least one existing
+// loose file differs from the archived one and was left untouched.
+var ErrSkippedExisting = errors.New("部分封包內容未解出：同名檔案已存在且內容不同")
+
+const skippedExitCode = 3
+
+func exitCode(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
 }
 
 // ExtractRPA extracts an RPA archive using the embedded rpatool.
@@ -721,24 +822,35 @@ func (r *Runner) ExtractRPA(rpaPath string) error {
 	if err := r.SetupTempDir(); err != nil {
 		return err
 	}
+	if err := r.CheckPython(); err != nil {
+		return err
+	}
 	rpatoolPath := filepath.Join(r.TempDir, "_rpatool.py")
 	rpaFallbackPath := filepath.Join(r.TempDir, "_rpa.py")
 	outputDir := filepath.Dir(rpaPath)
 	env := r.getPythonEnv()
 
-	cmd := exec.Command(r.PythonExe, "-O", rpatoolPath, "-x", rpaPath, "-o", outputDir)
-	cmd.Dir = outputDir
-	cmd.Env = env
-	if _, err := runWithLocalizedOutput(cmd); err != nil {
-		fmt.Println("    改用備援解包工具重試...")
-		cmd = exec.Command(r.PythonExe, rpaFallbackPath, rpaPath)
+	run := func(args ...string) error {
+		cmd := utils.Command(r.PythonExe, args...)
 		cmd.Dir = outputDir
 		cmd.Env = env
-		if _, err := runWithLocalizedOutput(cmd); err != nil {
-			return fmt.Errorf("RPA 解包失敗：%w", err)
-		}
+		return runWithLocalizedOutput(cmd)
 	}
-	return nil
+	err := run("-O", rpatoolPath, "-x", rpaPath, "-o", outputDir)
+	if err != nil && exitCode(err) != skippedExitCode && !utils.Interrupted() {
+		fmt.Println("    改用備援解包工具重試...")
+		err = run(rpaFallbackPath, rpaPath)
+	}
+	switch {
+	case utils.Interrupted():
+		return fmt.Errorf("作業已中斷")
+	case err == nil:
+		return nil
+	case exitCode(err) == skippedExitCode:
+		return ErrSkippedExisting
+	default:
+		return fmt.Errorf("RPA 解包失敗：%w", err)
+	}
 }
 
 // DecompileRPYC tries the portable rpycdec backend first, then the original
@@ -804,12 +916,17 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 		unrpycPath = filepath.Join(r.TempDir, "unrpyc.py")
 	}
 
-	gameDir := r.GameInfo.GameDir
-	success, skipped, failed := 0, 0, 0
-	var succeededFiles []string
+	type scriptJob struct {
+		path, header, outputExt string
+		size                    int64
+		exists                  bool
+		log                     bytes.Buffer
+		ok                      bool
+		done                    chan struct{}
+	}
+	var jobs []*scriptJob
 	lastDir := ""
-
-	walkErr := filepath.Walk(gameDir, func(path string, info os.FileInfo, walkErr error) error {
+	walkErr := filepath.Walk(r.GameInfo.GameDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("無法存取路徑 %s：%w", path, walkErr)
 		}
@@ -817,103 +934,153 @@ func (r *Runner) DecompileAllRPYCWithFiles() (int, int, int, []string, error) {
 			return fmt.Errorf("無法取得路徑資訊：%s", path)
 		}
 		if info.IsDir() {
+			// Leftovers of an earlier run that was killed hold copies of scripts.
+			if strings.HasPrefix(info.Name(), ".unren-") {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
 		if ext != ".rpyc" && ext != ".rpymc" {
 			return nil
 		}
-		baseName := filepath.Base(path)
-		nameWithoutExt := strings.TrimSuffix(baseName, filepath.Ext(baseName))
-		if ext == ".rpyc" && strings.EqualFold(nameWithoutExt, "un") {
+		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		if ext == ".rpyc" && strings.EqualFold(name, "un") {
 			return nil
 		}
-		currentDir := filepath.Dir(path)
-		if currentDir != lastDir {
+		job := &scriptJob{path: path, size: info.Size(), outputExt: ".rpy", done: make(chan struct{})}
+		if ext == ".rpymc" {
+			job.outputExt = ".rpym"
+		}
+		if currentDir := filepath.Dir(path); currentDir != lastDir {
 			lastDir = currentDir
 			relDir, _ := filepath.Rel(r.GameInfo.RootDir, currentDir)
 			if relDir == "" {
 				relDir = "."
 			}
-			fmt.Printf("  目前目錄：'%s'\n", relDir)
+			job.header = fmt.Sprintf("  目前目錄：'%s'\n", relDir)
 		}
-
-		outputExt := ".rpy"
-		if ext == ".rpymc" {
-			outputExt = ".rpym"
-		}
-		outputPath := strings.TrimSuffix(path, filepath.Ext(path)) + outputExt
-		if _, statErr := os.Lstat(outputPath); statErr == nil {
-			fmt.Printf("    \"%s%s\" 已存在，略過\n", nameWithoutExt, outputExt)
-			skipped++
-			return nil
+		if _, statErr := os.Lstat(strings.TrimSuffix(path, filepath.Ext(path)) + job.outputExt); statErr == nil {
+			job.exists = true
 		} else if !os.IsNotExist(statErr) {
-			return fmt.Errorf("無法檢查輸出檔案 %s：%w", outputPath, statErr)
+			return fmt.Errorf("無法檢查輸出檔案（%s）：%w", path, statErr)
 		}
-		fmt.Printf("    + 正在反編譯 \"%s\" - %d bytes\n", baseName, info.Size())
-
-		var output []byte
-		portableSucceeded := false
-		if portableDecoder != "" {
-			output, engineErr := r.runPortableRPYC(path)
-			if engineErr == nil {
-				portableSucceeded = true
-			} else {
-				fmt.Printf("    ! 便攜式 rpycdec 未能完成 %s。錯誤：%v\n", baseName, engineErr)
-				if len(output) > 0 {
-					fmt.Printf("    rpycdec 輸出：\n%s\n", string(output))
-				}
-			}
-		}
-		if portableSucceeded {
-			success++
-			succeededFiles = append(succeededFiles, path)
-			return nil
-		}
-
-		if r.PythonExe == "" {
-			fmt.Printf("    - 沒有可用的第二解碼引擎，保留原始檔案：%s\n", baseName)
-			failed++
-			return nil
-		}
-		if !unrpycReady {
-			if setupErr := r.SetupUnrpyc(); setupErr != nil {
-				fmt.Printf("    - 無法啟動 unrpyc 備援：%v\n", setupErr)
-				failed++
-				return nil
-			}
-			unrpycReady = true
-			unrpycPath = filepath.Join(r.TempDir, "unrpyc.py")
-		}
-
-		fallbackOutput, cmdErr := r.runUnrpycFallback(path, unrpycPath)
-		if len(output) > 0 {
-			output = append(append(output, []byte("\n--- unrpyc fallback ---\n")...), fallbackOutput...)
-		} else {
-			output = fallbackOutput
-		}
-		if cmdErr == nil {
-			outInfo, statErr := os.Lstat(outputPath)
-			if statErr == nil && outInfo.Mode().IsRegular() && outInfo.Size() > 0 {
-				success++
-				succeededFiles = append(succeededFiles, path)
-				return nil
-			}
-			if statErr != nil {
-				cmdErr = fmt.Errorf("無法確認反編譯輸出 %s：%w", filepath.Base(outputPath), statErr)
-			} else if !outInfo.Mode().IsRegular() {
-				cmdErr = fmt.Errorf("反編譯輸出不是一般檔案：%s", filepath.Base(outputPath))
-			} else {
-				cmdErr = fmt.Errorf("反編譯輸出是空檔：%s", filepath.Base(outputPath))
-			}
-		}
-		fmt.Printf("    - 反編譯 \"%s\" 失敗：%v\n", baseName, cmdErr)
-		if len(output) > 0 {
-			fmt.Printf("    子程序輸出：\n%s\n", localizeToolOutput(output))
-		}
-		failed++
+		jobs = append(jobs, job)
 		return nil
 	})
+
+	var setupMu sync.Mutex
+	prepareUnrpyc := func() error {
+		setupMu.Lock()
+		defer setupMu.Unlock()
+		if unrpycReady {
+			return nil
+		}
+		if err := r.SetupUnrpyc(); err != nil {
+			return err
+		}
+		if err := r.CheckPython(); err != nil {
+			return err
+		}
+		unrpycReady = true
+		unrpycPath = filepath.Join(r.TempDir, "unrpyc.py")
+		return nil
+	}
+
+	process := func(job *scriptJob) {
+		defer close(job.done)
+		baseName := filepath.Base(job.path)
+		outputPath := strings.TrimSuffix(job.path, filepath.Ext(job.path)) + job.outputExt
+		if job.exists {
+			fmt.Fprintf(&job.log, "    \"%s\" 已存在，略過\n", filepath.Base(outputPath))
+			return
+		}
+		if utils.Interrupted() {
+			return
+		}
+		fmt.Fprintf(&job.log, "    + 正在反編譯 \"%s\" - %d bytes\n", baseName, job.size)
+
+		var output []byte
+		if portableDecoder != "" {
+			portableOutput, err := r.runPortableRPYC(job.path)
+			if err == nil {
+				job.ok = true
+				return
+			}
+			output = portableOutput
+			fmt.Fprintf(&job.log, "    ! 便攜式 rpycdec 未能完成 %s。錯誤：%v\n", baseName, err)
+			if len(output) > 0 {
+				fmt.Fprintf(&job.log, "    rpycdec 輸出：\n%s\n", localizeToolOutput(output))
+			}
+		}
+		if utils.Interrupted() {
+			return
+		}
+		if r.PythonExe == "" {
+			fmt.Fprintf(&job.log, "    - 沒有可用的第二解碼引擎，保留原始檔案：%s\n", baseName)
+			return
+		}
+		if err := prepareUnrpyc(); err != nil {
+			fmt.Fprintf(&job.log, "    - 無法啟動 unrpyc 備援：%v\n", err)
+			return
+		}
+		output, err := r.runUnrpycFallback(job.path, unrpycPath)
+		if err == nil {
+			info, statErr := os.Lstat(outputPath)
+			switch {
+			case statErr != nil:
+				err = fmt.Errorf("無法確認反編譯輸出 %s：%w", filepath.Base(outputPath), statErr)
+			case !info.Mode().IsRegular():
+				err = fmt.Errorf("反編譯輸出不是一般檔案：%s", filepath.Base(outputPath))
+			case info.Size() == 0:
+				err = fmt.Errorf("反編譯輸出是空檔：%s", filepath.Base(outputPath))
+			default:
+				job.ok = true
+				return
+			}
+		}
+		fmt.Fprintf(&job.log, "    - 反編譯 \"%s\" 失敗：%v\n", baseName, err)
+		if len(output) > 0 {
+			fmt.Fprintf(&job.log, "    unrpyc 輸出：\n%s\n", localizeToolOutput(output))
+		}
+	}
+
+	workers := r.Jobs
+	if workers < 1 {
+		workers = 1
+	}
+	queue := make(chan *scriptJob, len(jobs))
+	for _, job := range jobs {
+		queue <- job
+	}
+	close(queue)
+	for i := 0; i < workers; i++ {
+		go func() {
+			for job := range queue {
+				process(job)
+			}
+		}()
+	}
+
+	// Report in directory order, whichever worker finishes first.
+	success, skipped, failed := 0, 0, 0
+	var succeededFiles []string
+	for _, job := range jobs {
+		<-job.done
+		fmt.Print(job.header + job.log.String())
+		switch {
+		case job.exists:
+			skipped++
+		case job.ok:
+			success++
+			succeededFiles = append(succeededFiles, job.path)
+		case job.log.Len() > 0 || !utils.Interrupted():
+			failed++
+		}
+	}
+	if walkErr == nil && utils.Interrupted() {
+		walkErr = fmt.Errorf("作業已中斷")
+	}
 	return success, skipped, failed, succeededFiles, walkErr
 }
 

@@ -4,10 +4,12 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/unren/unren-go/detector"
@@ -16,7 +18,11 @@ import (
 	"github.com/unren/unren-go/utils"
 )
 
-const version = "0.0.6"
+// version is replaced at build time with -ldflags "-X main.version=0.0.N".
+var version = "0.0.6"
+
+// jobs is the number of scripts decompiled in parallel.
+var jobs = 2
 
 var (
 	stdinReader = bufio.NewReader(os.Stdin)
@@ -56,7 +62,14 @@ func main() {
 	flag.BoolVar(&rollback, "rollback", false, "啟用回滾")
 	flag.BoolVar(&clean, "clean", false, "成功後刪除原始檔案")
 	flag.BoolVar(&clean, "c", false, "成功後刪除原始檔案（簡短）")
+	flag.IntVar(&jobs, "jobs", jobs, "同時反編譯的檔案數（1～8）")
+	flag.IntVar(&jobs, "j", jobs, "同時反編譯的檔案數（簡短）")
 	flag.Parse()
+	if jobs < 1 || jobs > 8 {
+		fmt.Fprintln(os.Stderr, "錯誤：--jobs／-j 必須介於 1 到 8")
+		os.Exit(2)
+	}
+	utils.HandleInterrupts()
 
 	if showVersion {
 		fmt.Printf("UnRen-Go v%s\n", version)
@@ -85,7 +98,7 @@ func main() {
 		if automationMode {
 			fmt.Println()
 			writeDetectionError(os.Stdout, err)
-			os.Exit(1)
+			utils.Exit(1)
 		}
 
 		utils.ClearTerminal()
@@ -135,7 +148,7 @@ func main() {
 	if automationMode {
 		if all {
 			if !handleAllOptions(game, clean) {
-				os.Exit(1)
+				utils.Exit(1)
 			}
 			return
 		}
@@ -165,7 +178,7 @@ func main() {
 			ok = false
 		}
 		if !ok {
-			os.Exit(1)
+			utils.Exit(1)
 		}
 		return
 	}
@@ -313,8 +326,16 @@ func handleExtractRPA(game *detector.GameInfo, clean bool) bool {
 
 	fmt.Println("  正從 RPA 壓縮檔　提取中...")
 	fmt.Println()
+	if err := r.CheckPython(); err != nil {
+		fmt.Printf("    ! %v\n", err)
+		return false
+	}
 	totalErrors := 0
+	keep := map[string]bool{} // archives with members that were not extracted
 	for _, rpaPath := range game.RPAFiles {
+		if utils.Interrupted() {
+			return false
+		}
 		relPath, _ := filepath.Rel(game.GameDir, rpaPath)
 		info, statErr := os.Stat(rpaPath)
 		if statErr != nil || info == nil {
@@ -326,7 +347,10 @@ func handleExtractRPA(game *detector.GameInfo, clean bool) bool {
 			continue
 		}
 		fmt.Printf("    + 正在解包 『%s』 - %s\n", relPath, utils.FormatBytes(info.Size()))
-		if err := r.ExtractRPA(rpaPath); err != nil {
+		if err := r.ExtractRPA(rpaPath); errors.Is(err, runner.ErrSkippedExisting) {
+			keep[rpaPath] = true
+			fmt.Printf("    ! %s：%v\n", relPath, err)
+		} else if err != nil {
 			fmt.Printf("    ! 解包失敗 %s：%v\n", relPath, err)
 			totalErrors++
 		}
@@ -337,11 +361,15 @@ func handleExtractRPA(game *detector.GameInfo, clean bool) bool {
 		fmt.Printf("  提取完成，共 %d 個錯誤；保留所有原始 RPA。\n", totalErrors)
 	} else {
 		fmt.Println("  提取完成。")
-		if clean {
+		if clean && !utils.Interrupted() {
 			fmt.Println()
 			fmt.Println("  清理 RPA 檔案中...")
 			cleaned := 0
 			for _, rpaPath := range game.RPAFiles {
+				if keep[rpaPath] {
+					fmt.Printf("    保留 %s（有內容不同的既有檔案）\n", filepath.Base(rpaPath))
+					continue
+				}
 				if err := os.Remove(rpaPath); err == nil {
 					cleaned++
 				} else {
@@ -381,6 +409,10 @@ func handleDecompileRPYC(game *detector.GameInfo, clean bool) bool {
 		return false
 	}
 	defer r.Cleanup()
+	r.Jobs = jobs
+	if n := runtime.NumCPU(); r.Jobs > n {
+		r.Jobs = n
+	}
 
 	if r.HasPortableRPYCDecoder() {
 		fmt.Println("    優先引擎：便攜式 rpycdec")

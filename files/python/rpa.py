@@ -13,6 +13,7 @@ except ImportError:
 import re
 import sys
 import tempfile
+import time
 import zlib
 
 try:
@@ -310,11 +311,21 @@ class RPA(object):
             self.file.close()
 
 
+def report_progress(done, total, state=[0.0]):
+    """Print a machine-readable progress line at most every two seconds."""
+    now = time.time()
+    if done == total or now - state[0] >= 2:
+        state[0] = now
+        print("UNREN_PROGRESS {0} {1}".format(done, total))
+        sys.stdout.flush()
+
+
 def extract(filename):
     archive = RPA(filename)
     try:
         root = os.getcwd()
-        for archive_name in archive.list():
+        names = archive.list()
+        for number, archive_name in enumerate(names, 1):
             temp_path = None
             try:
                 destination = safe_output_path(root, archive_name)
@@ -335,6 +346,7 @@ def extract(filename):
                         os.remove(temp_path)
                     except OSError:
                         pass
+            report_progress(number, len(names))
     finally:
         archive.close()
 
@@ -348,3 +360,5 @@ if __name__ == "__main__":
     except Exception as exc:
         print("RPA fallback extraction failed: %s" % exc, file=sys.stderr)
         sys.exit(1)
+    if globals().get("skipped_different"):
+        sys.exit(3)

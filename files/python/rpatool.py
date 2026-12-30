@@ -15,6 +15,7 @@ except ImportError:
 import re
 import sys
 import tempfile
+import time
 import zlib
 
 try:
@@ -378,11 +379,20 @@ class RenPyArchive(object):
             self.handle = None
 
 
+def report_progress(done, total, state=[0.0]):
+    """Print a machine-readable progress line at most every two seconds."""
+    now = time.time()
+    if done == total or now - state[0] >= 2:
+        state[0] = now
+        print("UNREN_PROGRESS {0} {1}".format(done, total))
+        sys.stdout.flush()
+
+
 def extract_archive(archive, output_dir, filenames):
     if not os.path.isdir(output_dir):
         os.makedirs(output_dir)
     errors = 0
-    for archive_name in filenames:
+    for number, archive_name in enumerate(filenames, 1):
         temp_path = None
         try:
             destination = safe_output_path(output_dir, archive_name)
@@ -408,6 +418,7 @@ def extract_archive(archive, output_dir, filenames):
                     os.remove(temp_path)
                 except OSError:
                     pass
+        report_progress(number, len(filenames))
     return errors
 
 
@@ -435,7 +446,9 @@ def main(argv=None):
         output_dir = args.outfile or "."
         filenames = args.files or archive.list()
         errors = extract_archive(archive, output_dir, filenames)
-        return 1 if errors else 0
+        if errors:
+            return 1
+        return 3 if globals().get("skipped_different") else 0
     except Exception as exc:
         print("RPA extraction failed: %s" % exc, file=sys.stderr)
         return 1

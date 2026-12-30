@@ -78,7 +78,7 @@ for target in "${TARGETS[@]}"; do
 
     echo "Building $output ($goos/$goarch)..."
     if ! env CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-        go build -trimpath -ldflags="-s -w" -o "$output" .; then
+        go build -trimpath -ldflags="-s -w -X main.version=0.0.$(git rev-list --count HEAD)" -o "$output" .; then
         rm -f "$output"
         echo "ERROR: Build failed for $goos/$goarch." >&2
         exit 1

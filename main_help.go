@@ -64,6 +64,7 @@ func writeDetailedHelp(w io.Writer) {
 	writeOptionItem(w, "-e, --extract", "解包 RPA；需要遊戲內建 Python。")
 	writeOptionItem(w, "-d, --decompile", "反編譯 RPYC／RPYMC，並優先使用便攜式 rpycdec。")
 	writeOptionItem(w, "-a, --all", "解包、反編譯，再套用選項 6 至 9。")
+	writeOptionItem(w, "-j, --jobs N", "同時反編譯的檔案數，1～8，預設 2；遇到資源不足時改用 1。")
 	writeOptionItem(w, "--console", "啟用開發者主控台與選單。")
 	writeOptionItem(w, "--quicksave", "啟用 F5／F9 快速存檔與讀檔。")
 	writeOptionItem(w, "--skip", "強制啟用略過未讀內容。")
@@ -82,7 +83,7 @@ func writeDetailedHelp(w io.Writer) {
 
 	writeHeading(w, "檔案保護")
 	writeParagraph(w, "若 .rpy／.rpym 輸出檔已經存在，程式不會覆寫；原始 .rpyc／.rpymc 預設也會保留。")
-	writeParagraph(w, "--clean 必須搭配 --extract、--decompile 或 --all 使用。只有符合清理條件，而且已成功處理的來源檔才會刪除。")
+	writeParagraph(w, "--clean 必須搭配 --extract、--decompile 或 --all 使用。只有符合清理條件，而且已成功處理的來源檔才會刪除。若同名散檔的內容與封包內不同，該 RPA 會保留。")
 	writeParagraph(w, "未指定 --clean 時，程式不會刪除原始 RPA、RPYC 或 RPYMC 檔案。")
 }
 
