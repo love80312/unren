@@ -204,8 +204,9 @@ jobs:
       - name: Build matching UnRen-Go executable
         shell: bash
         run: |
+          APP_VERSION="0.0.$(git rev-list --count HEAD)"
           CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
-            go build -trimpath -ldflags="-s -w" \
+            go build -trimpath -ldflags="-s -w -X main.version=${APP_VERSION}" \
             -o "dist/${{ matrix.go_file }}" .
           test -s "dist/${{ matrix.go_file }}"
 
