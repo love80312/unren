@@ -31,6 +31,7 @@ func TestDecompileAllRPYCWithFilesReturnsOnlyNewSuccessfulOutputs(t *testing.T) 
 
 	pythonScript := filepath.Join(gameRoot, "fake-python.sh")
 	script := "#!/bin/sh\n" +
+		"[ \"$2\" = \"-c\" ] && exit 0\n" + // interpreter preflight
 		"for arg in \"$@\"; do target=\"$arg\"; done\n" +
 		"case \"$(basename \"$target\")\" in fail.rpyc) printf 'partial output' > \"${target%.*}.rpy\"; exit 9 ;; no-output.rpyc) exit 0 ;; empty-output.rpyc) : > \"${target%.*}.rpy\"; printf '> 1 file were successfully decompiled.\\n'; exit 0 ;; esac\n" +
 		"out=\"${target%.*}.rpy\"\n" +
@@ -101,6 +102,7 @@ func TestFailedPartialOutputIsRemovedAndCanBeRetried(t *testing.T) {
 
 	pythonScript := filepath.Join(gameRoot, "fake-python.sh")
 	script := "#!/bin/sh\n" +
+		"[ \"$2\" = \"-c\" ] && exit 0\n" + // interpreter preflight
 		"for arg in \"$@\"; do target=\"$arg\"; done\n" +
 		"out=\"${target%.*}.rpy\"\n" +
 		// The fallback now runs against a staged copy. Store this test's attempt

@@ -307,6 +307,10 @@ func printMenu() {
 }
 
 func handleExtractRPA(game *detector.GameInfo, clean bool) bool {
+	return logged(game.RootDir, "解包 RPA", func() bool { return extractRPAFiles(game, clean) })
+}
+
+func extractRPAFiles(game *detector.GameInfo, clean bool) bool {
 	if !game.HasRPAFiles() {
 		fmt.Println("  沒有找到可解包的 .rpa 檔案。")
 		return true
@@ -318,17 +322,19 @@ func handleExtractRPA(game *detector.GameInfo, clean bool) bool {
 		return false
 	}
 	defer r.Cleanup()
-	if !r.HasGamePython() {
-		fmt.Println("    ! 此遊戲沒有可用的內建 Python 執行環境。")
-		fmt.Println("      RPA 解包需要遊戲 Python；獨立 rpycdec 僅能處理 RPYC／RPYMC。")
+	if !r.HasGamePython() && !r.HasPortableRPYCDecoder() {
+		fmt.Println("    ! 沒有遊戲 Python，也找不到便攜式 rpycdec，無法解包。")
 		return false
 	}
 
 	fmt.Println("  正從 RPA 壓縮檔　提取中...")
 	fmt.Println()
+	// Report a broken interpreter once; each archive then uses the fallback.
 	if err := r.CheckPython(); err != nil {
 		fmt.Printf("    ! %v\n", err)
-		return false
+		if !r.HasPortableRPYCDecoder() {
+			return false
+		}
 	}
 	totalErrors := 0
 	keep := map[string]bool{} // archives with members that were not extracted
@@ -397,6 +403,10 @@ func handleExtractRPA(game *detector.GameInfo, clean bool) bool {
 }
 
 func handleDecompileRPYC(game *detector.GameInfo, clean bool) bool {
+	return logged(game.RootDir, "反編譯 RPYC", func() bool { return decompileRPYCFiles(game, clean) })
+}
+
+func decompileRPYCFiles(game *detector.GameInfo, clean bool) bool {
 	if !game.HasRPYCFiles() {
 		fmt.Println("  沒有找到可反編譯的 .rpyc／.rpymc 檔案。")
 		return true

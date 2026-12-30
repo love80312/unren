@@ -814,10 +814,29 @@ func exitCode(err error) int {
 	return -1
 }
 
-// ExtractRPA extracts an RPA archive using the embedded rpatool.
+// ExtractRPA extracts an RPA archive with the game's Python, which reads every
+// supported format, and falls back to the portable rpycdec when that fails.
 func (r *Runner) ExtractRPA(rpaPath string) error {
+	pythonErr := r.extractRPAWithPython(rpaPath)
+	if pythonErr == nil || errors.Is(pythonErr, ErrSkippedExisting) || utils.Interrupted() {
+		return pythonErr
+	}
+	decoder := findPortableRPYCDecoder()
+	if decoder == "" {
+		return pythonErr
+	}
+	fmt.Println("    改用便攜式 rpycdec 解包...")
+	err := extractRPAWithRPYCDec(decoder, rpaPath)
+	if err == nil || errors.Is(err, ErrSkippedExisting) {
+		return err
+	}
+	return fmt.Errorf("%w；rpycdec 備援也失敗：%v", pythonErr, err)
+}
+
+// extractRPAWithPython runs the embedded rpatool, then the embedded rpa.py.
+func (r *Runner) extractRPAWithPython(rpaPath string) error {
 	if r.PythonExe == "" {
-		return fmt.Errorf("RPA 解包需要遊戲內建 Python；便攜式 rpycdec 僅負責 RPYC 反編譯")
+		return fmt.Errorf("沒有可用的遊戲 Python 執行環境")
 	}
 	if err := r.SetupTempDir(); err != nil {
 		return err

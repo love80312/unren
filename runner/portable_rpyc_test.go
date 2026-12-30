@@ -226,7 +226,7 @@ func writePortableTestEngine(t *testing.T, body string) string {
 		t.Skip("shell-based fake decoder is used only on Unix CI")
 	}
 	path := filepath.Join(t.TempDir(), "fake-rpycdec")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body+"\n"), 0755); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n[ \"${2:-}\" = \"-c\" ] && exit 0\n"+body+"\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return path

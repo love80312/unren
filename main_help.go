@@ -83,7 +83,7 @@ func writeDetailedHelp(w io.Writer) {
 
 	writeHeading(w, "檔案保護")
 	writeParagraph(w, "若 .rpy／.rpym 輸出檔已經存在，程式不會覆寫；原始 .rpyc／.rpymc 預設也會保留。")
-	writeParagraph(w, "--clean 必須搭配 --extract、--decompile 或 --all 使用。只有符合清理條件，而且已成功處理的來源檔才會刪除。若同名散檔的內容與封包內不同，該 RPA 會保留。")
+	writeParagraph(w, "--clean 必須搭配 --extract、--decompile 或 --all 使用。只有符合清理條件，而且已成功處理的來源檔才會刪除。若同名散檔的內容與封包內不同，該 RPA 會保留。作業失敗時，畫面訊息會存到遊戲目錄的 unren.log。")
 	writeParagraph(w, "未指定 --clean 時，程式不會刪除原始 RPA、RPYC 或 RPYMC 檔案。")
 }
 
