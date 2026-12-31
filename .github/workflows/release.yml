@@ -5,6 +5,11 @@ on:
     branches:
       - gofix_2
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: "一併建置 macOS 套件"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,25 +87,11 @@ jobs:
             decoder_stem: rpycdec
             decoder_file: rpycdec
             go_file: unren-go-linux-arm64
-          - target: macos-x64
-            runs_on: macos-15-intel
-            goos: darwin
-            goarch: amd64
-            decoder_stem: rpycdec-macos-x64
-            decoder_file: rpycdec-macos-x64
-            go_file: unren-go-macos-x64
-          - target: macos-arm64
-            runs_on: macos-15
-            goos: darwin
-            goarch: arm64
-            decoder_stem: rpycdec-macos-arm64
-            decoder_file: rpycdec-macos-arm64
-            go_file: unren-go-macos-arm64
 
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 35
 
-    steps:
+    steps: &package_steps
       - name: Checkout source
         uses: actions/checkout@v7
         with:
@@ -241,13 +232,13 @@ jobs:
           matching rpycdec executable beside the unren-go executable.
           Do not mix executables from different platform packages.
 
-          RPYC/RPYMC decompilation uses the included standalone rpycdec engine
-          first. It does not require a system Python installation or the
-          game's Python runtime. The bundled unrpyc fallback is attempted
-          when needed and requires a compatible Python runtime inside the game.
+          RPYC/RPYMC decompilation runs the bundled unrpyc with the game's
+          Python runtime first. The included standalone rpycdec engine is used
+          when the game has no usable Python or unrpyc fails.
 
-          RPA extraction requires the game's bundled Python runtime. Existing
-          loose files are not overwritten by extracted archive members.
+          RPA extraction also uses the game's Python first and falls back to
+          rpycdec. Existing loose files are not overwritten by extracted
+          archive members.
 
           On Linux and macOS, after extracting this ZIP, run chmod +x on both
           executable files if the archive tool did not preserve executable
@@ -267,3 +258,33 @@ jobs:
           path: package/
           if-no-files-found: error
           retention-days: 30
+
+  # macOS hosted runners are often unavailable, so these two packages are built
+  # only when requested from "Run workflow".
+  build-macos-package:
+    name: Build ${{ matrix.target }} package
+    needs: validate-python-regressions
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-x64
+            runs_on: macos-15-intel
+            goos: darwin
+            goarch: amd64
+            decoder_stem: rpycdec-macos-x64
+            decoder_file: rpycdec-macos-x64
+            go_file: unren-go-macos-x64
+          - target: macos-arm64
+            runs_on: macos-15
+            goos: darwin
+            goarch: arm64
+            decoder_stem: rpycdec-macos-arm64
+            decoder_file: rpycdec-macos-arm64
+            go_file: unren-go-macos-arm64
+
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 35
+
+    steps: *package_steps
