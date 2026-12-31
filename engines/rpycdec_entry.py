@@ -33,7 +33,30 @@ def fix_call_expression() -> None:
     ast.Call.get_code = get_code
 
 
+def fix_menu_say() -> None:
+    """Drop "nointeract" from the say statement inside a menu.
+
+    It is implied there, and the menu parser of older Ren'Py 7 releases rejects
+    it as "end of line expected".
+    """
+    original = ast.Menu.get_code
+
+    def get_code(self, **kwargs) -> str:
+        code = original(self, **kwargs)
+        say = kwargs.get("menu_say")
+        if say:
+            line = util.get_code(say, **kwargs)
+            position = line.rfind(" nointeract")
+            if position > line.rfind('"'):
+                fixed = line[:position] + line[position + len(" nointeract") :]
+                code = code.replace(util.indent(line), util.indent(fixed), 1)
+        return code
+
+    ast.Menu.get_code = get_code
+
+
 if __name__ == "__main__":
     configure_utf8_streams()
     fix_call_expression()
+    fix_menu_say()
     raise SystemExit(main())

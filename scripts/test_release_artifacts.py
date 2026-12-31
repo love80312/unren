@@ -45,6 +45,15 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertNotIn('"linux arm linux-arm"', build)
         self.assertNotIn("windows-x86", build)
 
+    def test_macos_packages_are_built_only_on_request(self):
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        automatic, manual = workflow.split("  build-macos-package:\n")
+        self.assertNotIn("target: macos-", automatic)
+        self.assertIn("target: macos-x64", manual)
+        self.assertIn("target: macos-arm64", manual)
+        self.assertIn("inputs.build_macos", manual)
+        self.assertIn("steps: *package_steps", manual)
+
     def test_every_package_contains_a_matching_decoder_and_go_binary(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("decoder_file:", workflow)

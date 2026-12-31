@@ -46,18 +46,23 @@ class RPYCDecHarnessTests(unittest.TestCase):
                 "class util:\n"
                 "    attr = staticmethod(lambda node, name: getattr(node, name, None))\n"
                 "    get_code = staticmethod(lambda value, **kwargs: value)\n"
+                "    indent = staticmethod(lambda text: '    ' + text)\n"
                 "class ast:\n"
                 "    class Call:\n"
                 "        expression = True\n"
                 "        arguments = '(x)'\n"
                 "        def get_code(self, **kwargs):\n"
-                "            return 'call expression f(x) from here'\n",
+                "            return 'call expression f(x) from here'\n"
+                "    class Menu:\n"
+                "        def get_code(self, **kwargs):\n"
+                "            return 'menu:\\n    ' + kwargs['menu_say']\n",
                 encoding="utf-8",
             )
             (package / "cli.py").write_text(
                 "from renpy import ast\n"
                 "def main():\n"
                 "    print(ast.Call().get_code())\n"
+                "    print(ast.Menu().get_code(menu_say='extend \"\" nointeract'))\n"
                 "    print('entrypoint-日本語-繁體中文-\\ufffd')\n"
                 "    return 0\n",
                 encoding="utf-8",
@@ -79,6 +84,8 @@ class RPYCDecHarnessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         self.assertIn("entrypoint-日本語-繁體中文-\ufffd", output)
         self.assertIn("call expression f pass (x) from here", output)
+        self.assertIn('    extend ""', output)
+        self.assertNotIn("nointeract", output)
 
     def test_parent_diagnostic_console_escapes_unrepresentable_characters(self):
         original = sys.stdout
